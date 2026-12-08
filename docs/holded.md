@@ -23,7 +23,7 @@ your account — and marks the invoice as paid in Holded when the payment succee
 
 ## Installation
 
-1. Deploy the connector from [github.com/MONEI/holded-connector](https://github.com/MONEI) and note its public URL.
+1. Deploy the connector from [github.com/MONEI/MONEI-Holded](https://github.com/MONEI/MONEI-Holded) and note its public URL.
 2. In Holded, create an **API token** and a **webhook** to `https://YOUR_URL/webhooks/holded` for the `invoice.approve` event.
 3. In your MONEI Dashboard, go to **Settings → API Access** and copy your API key.
 4. Set the environment variables listed in the repository README and start the connector.
