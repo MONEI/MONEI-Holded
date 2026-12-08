@@ -1,0 +1,13 @@
+{
+  "name": "@monei-js/holded-connector",
+  "version": "0.1.0",
+  "description": "Open-source connector between Holded (ERP/accounting) and MONEI payments: pay links for Holded invoices and automatic payment registration.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  }
+}
