@@ -580,10 +580,11 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 **Files:**
 - Create: `.github/workflows/publish.yml`, `scripts/check-release-tag.mjs`, `CHANGELOG.md`
 
-- [ ] `check-release-tag.mjs`: fails unless tag `v<version>` matches `package.json` and `service/package.json`, and `CHANGELOG.md` has a section for the version
-- [ ] `publish.yml` on a published GitHub release: run the tag check, then call `ci.yaml` (`workflow_call`, `secrets: inherit`). Deploys stay in CodeBuild
-- [ ] `CHANGELOG.md` starts at 1.0.0 with "Rewrite"
-- [ ] run `node scripts/check-release-tag.mjs v1.0.0` (passes) and `v1.0.1` (fails)
+- [x] `check-release-tag.mjs`: fails unless tag `v<version>` matches `package.json` and `service/package.json`, and `CHANGELOG.md` has a section for the version
+- [x] `publish.yml` on a published GitHub release: run the tag check, then call `ci.yaml` (`workflow_call`, `secrets: inherit`). Deploys stay in CodeBuild
+- [x] `CHANGELOG.md` starts at 1.0.0 with "Rewrite"
+- [x] run `node scripts/check-release-tag.mjs v1.0.0` (passes) and `v1.0.1` (fails)
+- ➕ Interface (Task 19): `node scripts/check-release-tag.mjs <tag>` (run from the repo root) prints every problem and exits 1; a changelog section is a line exactly `## <version>` (so `## 1.0.10` does not count for 1.0.0). `publish.yml` has two jobs: `tag` (checkout, setup-node, the script) and `ci` (`needs: tag`, `uses: ./.github/workflows/ci.yaml`, `secrets: inherit`, job permissions `contents: read` + `pull-requests: read`, because a called workflow cannot ask for more than its caller grants and ci.yaml's `changes` job asks for `pull-requests: read`). In the called CI, `github.event_name` is `release`, so the `changes` and `e2e` jobs skip (Task 17): a release runs lint, typecheck and tests only. Checked: v1.0.0 passes, v1.0.1 and no tag fail, a changelog with only `## 1.0.10` fails for v1.0.0; actionlint 1.7.7 (docker) reports nothing on `publish.yml` and `ci.yaml`. Neither workflow has run on GitHub (no push, no release).
 
 ### Task 20: Docs page on docs.monei.com
 
