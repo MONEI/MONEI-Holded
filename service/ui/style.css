@@ -101,6 +101,14 @@ button:not(:disabled) {
   color: #a5282d;
 }
 
+button.link {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-decoration: underline;
+}
+
 .banner,
 .warning,
 .notice,

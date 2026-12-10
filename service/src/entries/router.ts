@@ -1,3 +1,5 @@
+import { receiveConnectCallback } from "../connect/callback.ts";
+import { startConnect } from "../connect/start.ts";
 import type { AppTable } from "../db/table.ts";
 import type { Env } from "../env.ts";
 import {
@@ -28,6 +30,9 @@ const allowAnyOrigin = (handle: Handler): Route => ({ handle, isGuarded: false }
 
 // A `:name` segment matches one non-empty path segment; a pattern has at most one.
 const routes: [pattern: string, methods: Partial<Record<string, Route>>][] = [
+  ["/api/connect/start", { POST: requireSameOrigin(startConnect) }],
+  // The broker's redirect: authenticated by the state and the nonce cookie, not by Origin.
+  ["/api/connect/callback", { GET: allowAnyOrigin(receiveConnectCallback) }],
   ["/api/session", { POST: requireSameOrigin(signIn), DELETE: requireSameOrigin(signOut) }],
   [
     "/api/connection",

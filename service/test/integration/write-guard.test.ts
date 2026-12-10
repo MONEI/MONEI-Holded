@@ -24,6 +24,7 @@ it("lets POST /api/session through from our own origin", async () => {
 // No cookie is sent: the guard answers before the session check.
 it.each([
   ["DELETE", "/api/session"],
+  ["POST", "/api/connect/start"],
   ["POST", "/api/connection"],
   ["PUT", "/api/connection"],
   ["DELETE", "/api/connection"],

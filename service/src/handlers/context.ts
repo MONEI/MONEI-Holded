@@ -1,6 +1,7 @@
 import { createSecrets } from "../crypto/secrets.ts";
 import { createBookings } from "../db/bookings.ts";
 import { createConnections } from "../db/connections.ts";
+import { createConnectStates } from "../db/connectStates.ts";
 import { createInvoices } from "../db/invoices.ts";
 import { createLocks } from "../db/locks.ts";
 import { createPayments } from "../db/payments.ts";
@@ -19,6 +20,7 @@ export function createAppContext(env: Env, table: AppTable) {
     env,
     secrets,
     connections: createConnections(table),
+    connectStates: createConnectStates(table),
     invoices: createInvoices(table),
     locks: createLocks(table),
     payments: createPayments(table),

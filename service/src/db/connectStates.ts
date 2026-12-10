@@ -3,7 +3,7 @@ import { isWriteConflict } from "./conflicts.ts";
 import { type Mode, modes } from "./connections.ts";
 import type { AppTable } from "./table.ts";
 
-const LIFETIME_SECONDS = 10 * 60;
+export const CONNECT_STATE_LIFETIME_SECONDS = 10 * 60;
 
 function getStateKey(state: string) {
   return { PK: `STATE#${state}`, SK: "STATE" };
@@ -40,7 +40,7 @@ export function createConnectStates(table: AppTable) {
         .item({
           ...getStateKey(state),
           ...fields,
-          expiresAt: Math.floor(Date.now() / 1000) + LIFETIME_SECONDS,
+          expiresAt: Math.floor(Date.now() / 1000) + CONNECT_STATE_LIFETIME_SECONDS,
         })
         .options({ condition: { attr: "PK", exists: false } })
         .send();

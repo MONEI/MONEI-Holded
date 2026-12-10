@@ -55,6 +55,12 @@ async function request(path: string, { method = "GET", body }: { method?: string
   return response;
 }
 
+/** Starts Connect with MONEI; the broker sends the browser back to `/api/connect/callback`. */
+async function startConnect(body: { holdedKey: string; mode: "live" | "test" } | Record<string, never>) {
+  const { url } = (await (await request("connect/start", { method: "POST", body })).json()) as { url: string };
+  window.location.assign(url);
+}
+
 function readMessage(error: unknown) {
   return error instanceof Error ? error.message : "The request failed. Try again.";
 }
@@ -111,6 +117,8 @@ function SignedOut({ notice, onSignedIn }: { notice?: string; onSignedIn: (messa
   const [error, setError] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const [signInWith, setSignInWith] = useState<"holdedKey" | "moneiKey">("holdedKey");
+  const [mode, setMode] = useState<"live" | "test">("live");
+  const [usesApiKey, setUsesApiKey] = useState(false);
 
   async function run(action: () => Promise<string | undefined>) {
     setIsBusy(true);
@@ -127,10 +135,18 @@ function SignedOut({ notice, onSignedIn }: { notice?: string; onSignedIn: (messa
   function connect(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const holdedKey = String(form.get("holdedKey")).trim();
+    if (!usesApiKey) {
+      void run(async () => {
+        await startConnect({ holdedKey, mode });
+        return undefined;
+      });
+      return;
+    }
     void run(async () => {
       const response = await request("connection", {
         method: "POST",
-        body: { holdedKey: String(form.get("holdedKey")).trim(), moneiKey: String(form.get("moneiKey")).trim() },
+        body: { holdedKey, moneiKey: String(form.get("moneiKey")).trim() },
       });
       const { webhookError } = (await response.json()) as { webhookError?: string };
       return webhookError && `Connected, but the Holded webhook was not created: ${webhookError}`;
@@ -170,18 +186,41 @@ function SignedOut({ notice, onSignedIn }: { notice?: string; onSignedIn: (messa
       <section className="panel">
         <h2>New connection</h2>
         <p>Every approved Holded invoice gets a MONEI pay link. Paid invoices are recorded in Holded.</p>
-        {/* Connect with MONEI (Live or Test) is added with the Connect flow. */}
         <form className="editor" onSubmit={connect} autoComplete="off">
           <fieldset disabled={isBusy}>
             <label className="field">
               Holded API key
               <input type="password" name="holdedKey" autoComplete="new-password" required />
             </label>
-            <label className="field">
-              MONEI API key (pk_test_ or pk_live_)
-              <input type="password" name="moneiKey" autoComplete="new-password" required />
-            </label>
-            <button type="submit">Connect with an API key</button>
+            {usesApiKey ? (
+              <>
+                <label className="field">
+                  MONEI API key (pk_test_ or pk_live_)
+                  <input type="password" name="moneiKey" autoComplete="new-password" required />
+                </label>
+                <button type="submit">Connect with an API key</button>
+                <button type="button" className="link" onClick={() => setUsesApiKey(false)}>
+                  Connect with MONEI instead
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="choice">
+                  <label>
+                    <input type="radio" checked={mode === "live"} onChange={() => setMode("live")} />
+                    Live
+                  </label>
+                  <label>
+                    <input type="radio" checked={mode === "test"} onChange={() => setMode("test")} />
+                    Test
+                  </label>
+                </div>
+                <button type="submit">Connect with MONEI</button>
+                <button type="button" className="link" onClick={() => setUsesApiKey(true)}>
+                  Use a MONEI API key instead
+                </button>
+              </>
+            )}
           </fieldset>
         </form>
       </section>
@@ -405,6 +444,11 @@ function Dashboard({
           busy={isBusy}
           onSubmit={async (holdedKey) => update({ holdedKey }, "Holded API key replaced.")}
         />
+        <div className="actions">
+          <button type="button" disabled={isBusy} onClick={() => void run(() => startConnect({}))}>
+            Reconnect with MONEI
+          </button>
+        </div>
         <KeyForm
           label="New MONEI API key (same account)"
           name="moneiKey"

@@ -188,6 +188,7 @@ it("createConnection refuses an account connected meanwhile and creates no webho
     { moneiAccountId, mode: "test", moneiKey, holdedKey },
     ctx.openHolded(holdedKey, new Deadline()),
     ctx,
+    new Deadline(),
   );
 
   expect(result).toEqual({ alreadyConnected: true });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { createConnection } from "../connection/create.ts";
+import { alreadyConnected, createConnection } from "../connection/create.ts";
 import { setUpWebhook } from "../connection/health.ts";
 import { checkHoldedKey } from "../connection/holdedChecks.ts";
 import type { HoldedClient } from "../holded/client.ts";
@@ -11,8 +11,6 @@ import { verifyMoneiKey } from "../monei/credentials.ts";
 import { MoneiAuthError } from "../monei/errors.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
 import { apiKey, type Connection } from "./session.ts";
-
-const alreadyConnected = "This MONEI account is already connected. Sign in instead.";
 
 const connectInput = z.strictObject({ holdedKey: apiKey, moneiKey: apiKey });
 const updateInput = z
@@ -43,6 +41,7 @@ export async function connectManually(request: Request, ctx: AppContext) {
       { moneiAccountId: verified.accountId, mode: verified.mode, ...input },
       holded,
       ctx,
+      deadline,
     );
     if ("alreadyConnected" in result) return fail(409, alreadyConnected);
     return respondJson({ webhookError: result.webhookError }, 201, {
