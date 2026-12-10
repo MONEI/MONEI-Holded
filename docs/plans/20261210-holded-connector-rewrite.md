@@ -568,6 +568,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - [ ] run `make e2e`; all specs must pass
 - [ ] run `make smoke-remote E2E_APP_URL=<tunnel origin>` against the local stack; it must pass
 - ➕ (Task 17) `smoke-remote.spec.ts` has never run (written and type-checked only): this checkbox is its first run; selectors on the MONEI hosted page (`monei_card_input` iframe, "Name on Card", Pay, Complete) are copied from saleor and unproven here
+- ➕ (Task 17) every seed and cleanup deletes all webhooks of the e2e Holded account, and a MONEI account has one active connection: each spec must disconnect at its end, or the next connect (and the smoke connect) is refused with "already connected". Cleanup's payment delete path and a webhook purge with a non-empty list have not run yet (the Task 17 run had neither)
 
 ### Task 19: Release workflow
 

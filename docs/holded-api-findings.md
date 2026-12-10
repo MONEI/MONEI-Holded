@@ -73,6 +73,7 @@ Holded trial account, number format comma, API v2 at `https://api.holded.com`. T
 | Payment | `DELETE /payments/{id}` (`accounting:payments.write`) → 204; fires `payment.delete` and `invoice.update`. |
 | Contact with approved invoices | `DELETE` → 204. |
 | Numbering series with approved invoices | `DELETE /numbering-series/invoice/{id}` → 204. |
+| Finding a run's invoices (Task 17, 2026-12-11) | `GET /invoices?contact_id=<id>&approval_status=draft` returned the run's draft; `approval_status=draft` alone returned 0 items while 2 approved invoices exist; `contact_id` of a deleted contact returned 0 items. Both filters are applied, so e2e cleanup lists by contact and approval status. |
 
 ## Left in the trial account
 
