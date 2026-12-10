@@ -94,7 +94,7 @@ Trello: https://trello.com/c/KX6z66YD
   - disabled → enable it, keep `disabledAt` from `disable.at`; the UI says that invoices approved since then have no link;
   - 404 → `missing`; the UI offers "Recreate webhook" (`POST /api/connection/webhook`), which runs the webhook step of connection creation (list, delete webhooks with our URL and a wrong `id`, create) for the same `connectionId` and stores the new id and secret, so links keep working;
   - 401 → `holdedKey: invalid`; the UI asks for a new Holded key;
-  - 200 → `{webhook: ok, holdedKey: ok}`; a successful enable or Recreate sets `webhook: ok`, and a successful booking POST sets `holdedKey: ok`, so a transient failure never leaves a warning forever;
+  - 200 → `{webhook: ok, holdedKey: ok}`; a successful Recreate sets `webhook: ok`, and a successful booking POST sets `holdedKey: ok`, so a transient failure never leaves a warning forever; ➕ (Task 14) after an enable the health stays `disabled` with `disabledAt` (invoices approved meanwhile still have no link) until the next daily check finds the webhook enabled; every outcome (429, 5xx, 403, timeout too) stamps `checkedAt`, so a failing check costs one Holded call a day;
   - every health write is conditional on the Holded key ciphertext the request used, so a late 401 for an old key cannot mark a new key invalid.
   - `GET /api/connection` also calls `getAllowed` with the stored MONEI key on every config page load and shows a warning on 401 or 403 (no stored flag).
   - Bookings and pay errors log at `level: critical` (one alarm, as saleor). On a disconnected connection a MONEI 401 or 403 logs at warning level (the merchant was told to revoke the old key).
@@ -153,7 +153,7 @@ Trello: https://trello.com/c/KX6z66YD
 | Connect state | `STATE#<state>` | `STATE` | `holdedKey?` (enc, new connection), `connectionId?` (Reconnect), `mode`, `verifier`, `nonceHash`, `expiresAt` (10 min), as saleor `connectStates` |
 | Invoice | `CONN#<connectionId>` | `INV#<invoiceId>` | `documentNumber`, `language?`, `paymentId?`, `holded? {pendingAmount, currency, status, draft, readAt}` (pay quota guard), `approvedAt` |
 | Payment | `CONN#<connectionId>` | `PAY#<paymentId>` | `invoiceId`, `createdAt` (the callback's proof that we made the payment) |
-| Booking | `CONN#<connectionId>` | `BOOK#<paymentId>` | `invoiceId`, `amount`, `method`, `paidAt`, `state` (`toBook`/`booked`/`failed`/`skipped`), `holdedStatus?`, `attempts`, `postedAt?`, `knownPaymentIds?` (the invoice's Holded payment ids at the claim), `holdedPaymentId?`, `nextAttemptAt?` |
+| Booking | `CONN#<connectionId>` | `BOOK#<paymentId>` | `invoiceId`, `amount`, `method`, `paidAt`, `state` (`toBook`/`booked`/`failed`/`skipped`), `holdedStatus?`, `attempts`, `postedAt?`, `knownPaymentIds?` (the invoice's Holded payment ids at the claim), `holdedPaymentId?`, `nextAttemptAt?`, ➕ `waitingFor?` (`holdedQuotaReset` while a `toBook` row waits for a month 429 reset; removed by every other transition) |
 | Lock | `LOCK#<connectionId>#<invoiceId>` | `LOCK` | as in saleor `db/locks.ts` |
 
 Two sparse GSIs, both created by `ensureLocalTable` and `serverless.yml`:
@@ -483,18 +483,21 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/src/handlers/{sweep,invoices}.ts`, `service/ui/{index.html,main.tsx,style.css,vite.config.ts,tsconfig.json}`
 - Modify: `service/src/entries/router.ts`, `service/package.json` (UI dependencies), `pnpm-lock.yaml`, `package.json` (typecheck adds `service/ui`)
 - Create: `service/test/integration/{sweep,invoices-api}.test.ts`
+- ➕ Modify: `service/src/connection/health.ts` (daily check), `service/src/db/bookings.ts` and `service/src/booking/book.ts` (`waitingFor` marker), `service/src/handlers/bookings.ts` (Previous connection Retry), `service/src/handlers/pay.ts` (exports `buildPayUrl`), `service/test/integration/{auth,callback}.test.ts`
 
 - ➕ (Task 10) the daily health check is not written yet: add it to `service/src/connection/health.ts` (`getWebhook(webhookId)`: disabled → enable and keep `disabledAt`; 404 → `missing`; 401 → `holdedKey: invalid`; 200 → both `ok`; every write through `connections.setHealth` with the ciphertext the check used). `setUpWebhook` there is the Recreate step.
 - ➕ (Task 12) the sweep calls `bookPayment(ctx, {connection, paymentId, deadline})` under `locks.take(connectionId, invoiceId)` for each due row (no `fields`: the row exists). `POST /api/bookings/:paymentId/retry` serves only the session's own connection: extend it (for example a `connectionId` in the body, accepted only for a disconnected connection with the same `moneiAccountId`) for the "Previous connection" Retry test.
 
-- [ ] `runSweep(now)`, as in the Solution Overview (due bookings per connection, daily health, purges)
-- [ ] UI (saleor style): sign in (Holded key, or MONEI key); new connection (Holded key, Live or Test, then Connect with MONEI, or "use an API key"); treasury picker; MONEI key replace; test-mode banner; warnings for the MONEI key check, `health.webhook` (disabled, missing with "Recreate webhook") and `health.holdedKey`; invoices list with Copy link and booking state ("waiting for the Holded quota reset" on such rows); "Needs attention" with Retry for `failed`; "Previous connection" bookings with their purge date; Disconnect (shows the unbooked list first, then the revoke-key hint). Until Task 15 the Connect buttons are hidden
-- [ ] `GET /api/invoices`: our rows only, no MONEI or Holded call
-- [ ] write integration tests:
+- [x] `runSweep(now)`, as in the Solution Overview (due bookings per connection, daily health, purges)
+- [x] UI (saleor style): sign in (Holded key, or MONEI key); new connection (Holded key, Live or Test, then Connect with MONEI, or "use an API key"); treasury picker; MONEI key replace; test-mode banner; warnings for the MONEI key check, `health.webhook` (disabled, missing with "Recreate webhook") and `health.holdedKey`; invoices list with Copy link and booking state ("waiting for the Holded quota reset" on such rows); "Needs attention" with Retry for `failed`; "Previous connection" bookings with their purge date; Disconnect (shows the unbooked list first, then the revoke-key hint). Until Task 15 the Connect buttons are hidden
+- [x] `GET /api/invoices`: our rows only, no MONEI or Holded call
+- [x] write integration tests:
   - sweep: a due `toBook` row is booked; a row not yet due is skipped; connection B's due row is booked while connection A has 30 due rows; a disconnected connection's due row is still booked; a connection checked less than a day ago makes no webhook call; a disabled webhook is enabled; a webhook 404 sets `health.webhook: missing`; a 401 sets `health.holdedKey: invalid`; a 200 on a connection marked `invalid` and `missing` sets both back to `ok`; disconnected 29 days ago → not purged; 31 days with no unbooked rows → purged; 31 days with a `failed` booking → not purged; 91 days with a `failed` booking → purged
   - invoices: another connection's invoices never appear; `failed` bookings are listed with `holdedStatus`; a disconnected connection's `failed` booking of the same MONEI account appears under "Previous connection" and its Retry works
-- [ ] add `GET /api/invoices` to `auth.test.ts`
-- [ ] run tests; they must pass
+- [x] add `GET /api/invoices` to `auth.test.ts`
+- [x] run tests; they must pass
+- ➕ Interface (Task 14): `runSweep(ctx)` (`handlers/sweep.ts`; reads `Date.now()` once; `ctx` = `createAppContext(env, table)`) books due rows per connection (connections in parallel, rows in sequence, one 25 s request deadline per row, inside the 30 s lock lease), then the daily health check (`connection/health.ts` `checkWebhookHealth(connection, holded, ctx)`; no call without a `webhookId`), then one `purgeBatch(500)` per eligible disconnected connection; a failure of one row or connection is logged and never stops the rest. `GET /api/invoices` → `{invoices: [{invoiceId, documentNumber, approvedAt, payUrl, booking?}], unbooked: [booking], previous: [{connectionId, disconnectedAt, purgeBy, bookings}]}` (booking = `{paymentId, invoiceId, state, amount, paidAt, holdedStatus?, waitingFor?, nextAttemptAt?}`; `purgeBy` = disconnect + 90 days, the latest purge date). `POST /api/bookings/:paymentId/retry` takes an optional body `{connectionId}`: another connection is accepted only when it is disconnected and has the session's `moneiAccountId`, else 404. UI: plain React 19 + vite 8.4.0 (no Macaw or AppBridge: not in a Saleor dashboard); `pnpm --filter @monei/holded-service build:ui` writes `service/ui/dist` (gitignored), which Task 16 serves (`serveConfigUi`) and syncs to S3. Limits: an invoice row shows only the booking of its current `paymentId` (a booked replaced payment does not show on its invoice); `GET /api/invoices` reads every connection through `connections.list` for the Previous connection list (fine for v1 volumes). The UI was type-checked and built, not run in a browser (e2e in Task 18).
+- ➕ (Task 16) the sweep function's Lambda timeout must cover 20 rows × 25 s per connection (connections run in parallel), plus the health check and one purge batch
 
 ### Task 15: Connect with MONEI
 
@@ -503,6 +506,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 **Files:**
 - Create: `service/src/connect/{callback,messages,page,service,start}.ts` (adapted from saleor, without `begin.ts`)
 - Modify: `service/src/entries/router.ts`, `service/package.json`, `pnpm-lock.yaml`, `service/ui/main.tsx` (show the Connect buttons)
+- ➕ (Task 14) `service/ui/main.tsx` has no Connect buttons yet: add Live/Test and "Connect with MONEI" to the `SignedOut` "New connection" panel (where the comment marks it) and "Reconnect with MONEI" to the `Dashboard` Settings panel; `POST /api/connect/start` returns the broker URL and the UI navigates to it
 - Create: `service/test/integration/connect.test.ts`
 
 - [ ] `POST /api/connect/start`, as in the Connect flow: Holded checks for a new connection, Connect state with `mode` and `holdedKey` or `connectionId`, the nonce cookie on this response, the broker URL in the body

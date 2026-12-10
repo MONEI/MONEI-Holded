@@ -313,7 +313,17 @@ describe("Holded failures through the callback", () => {
       state: "toBook",
       attempts: 0,
       nextAttemptAt: 1798761600000,
+      waitingFor: "holdedQuotaReset",
     });
+
+    // After the reset, another failure is no longer a quota wait.
+    vi.setSystemTime(1798761600000);
+    mockInvoice();
+    mockFailingPost(503);
+    await sendCallback(connectionId);
+    const row = await bookings.get(connectionId, paymentId);
+    expect(row?.attempts).toBe(1);
+    expect(row?.waitingFor).toBeUndefined();
   });
 
   it("waits 6 h on a Holded 401, marks the key invalid, and a later booking marks it ok", async () => {
@@ -328,6 +338,8 @@ describe("Holded failures through the callback", () => {
       attempts: 0,
       nextAttemptAt: now + 6 * hour,
     });
+    // Only a month 429 shows "waiting for the Holded quota reset".
+    expect((await bookings.get(connectionId, paymentId))?.waitingFor).toBeUndefined();
     expect((await connections.get(connectionId))?.health.holdedKey).toBe("invalid");
 
     vi.setSystemTime(now + 6 * hour);

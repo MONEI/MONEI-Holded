@@ -20,7 +20,7 @@ const email = z.email();
 
 type InvoiceRow = NonNullable<Awaited<ReturnType<AppContext["invoices"]["get"]>>>;
 
-function buildPayUrl(ctx: AppContext, token: string) {
+export function buildPayUrl(ctx: AppContext, token: string) {
   return `${ctx.env.PUBLIC_BASE_URL}/api/pay/${token}`;
 }
 

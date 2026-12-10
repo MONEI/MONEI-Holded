@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "node --watch service/src/entries/node.ts",
     "lint": "vp lint",
-    "typecheck": "tsc -p service/tsconfig.json",
+    "typecheck": "tsc -p service/tsconfig.json && tsc -p service/ui/tsconfig.json",
     "test": "vitest run"
   },
   "devDependencies": {

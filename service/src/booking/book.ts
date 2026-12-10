@@ -138,6 +138,7 @@ async function recordFailure(ctx: AppContext, connection: Connection, booking: B
   if (error instanceof HoldedError && error.kind === "monthLimit") {
     await ctx.bookings.markRetry(connectionId, paymentId, error.retryAt ?? now + RETRY_MAX_MS, {
       spendAttempt: false,
+      waitingFor: "holdedQuotaReset",
     });
     log("warning", "booking_waits_for_holded_quota", ids, error);
     return;

@@ -46,7 +46,7 @@ function buildDue(connectionId: string, paymentId: string, nextAttemptAt: number
   };
 }
 
-const notDue = { nextAttemptAt: $remove(), duePK: $remove(), dueSK: $remove() };
+const notDue = { nextAttemptAt: $remove(), duePK: $remove(), dueSK: $remove(), waitingFor: $remove() };
 
 export function createBookings(table: AppTable) {
   const entity = new Entity({
@@ -67,6 +67,8 @@ export function createBookings(table: AppTable) {
       knownPaymentIds: list(string()).optional(),
       holdedPaymentId: string().optional(),
       nextAttemptAt: number().optional(),
+      // Set only while a `toBook` row waits for the Holded month quota to reset (shown in the UI).
+      waitingFor: string().enum("holdedQuotaReset").optional(),
       duePK: string().optional(),
       dueSK: string().optional(),
     }),
@@ -171,7 +173,10 @@ export function createBookings(table: AppTable) {
       connectionId: string,
       paymentId: string,
       nextAttemptAt: number,
-      { spendAttempt: shouldSpendAttempt }: { spendAttempt: boolean },
+      {
+        spendAttempt: shouldSpendAttempt,
+        waitingFor,
+      }: { spendAttempt: boolean; waitingFor?: "holdedQuotaReset" },
     ) {
       return update(
         connectionId,
@@ -179,6 +184,7 @@ export function createBookings(table: AppTable) {
         {
           ...buildDue(connectionId, paymentId, nextAttemptAt),
           ...(shouldSpendAttempt && { attempts: $add(1) }),
+          waitingFor: waitingFor ?? $remove(),
         },
         onlyToBook,
       );
@@ -200,6 +206,7 @@ export function createBookings(table: AppTable) {
           state: "toBook",
           attempts: 0,
           holdedStatus: $remove(),
+          waitingFor: $remove(),
           ...buildDue(connectionId, paymentId, Date.now()),
         },
         { attr: "state", eq: "failed" },

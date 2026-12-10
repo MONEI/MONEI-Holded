@@ -10,6 +10,7 @@ import {
 import { retryBooking } from "../handlers/bookings.ts";
 import { type AppContext, createAppContext } from "../handlers/context.ts";
 import { receiveHoldedWebhook } from "../handlers/holdedWebhook.ts";
+import { listInvoices } from "../handlers/invoices.ts";
 import { receiveMoneiCallback } from "../handlers/moneiCallback.ts";
 import { payInvoice, showPayPage } from "../handlers/pay.ts";
 import { requireSession, signIn, signOut } from "../handlers/session.ts";
@@ -39,6 +40,7 @@ const routes: [pattern: string, methods: Partial<Record<string, Route>>][] = [
   ],
   ["/api/connection/webhook", { POST: requireSameOrigin(requireSession(recreateWebhook)) }],
   ["/api/treasuries", { GET: allowAnyOrigin(requireSession(readTreasuries)) }],
+  ["/api/invoices", { GET: allowAnyOrigin(requireSession(listInvoices)) }],
   // Authenticated by the Holded signature, not by Origin.
   ["/api/webhooks/holded/:connectionId", { POST: allowAnyOrigin(receiveHoldedWebhook) }],
   // Trusts only the payment fetched with the connection's key.
