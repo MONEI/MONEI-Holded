@@ -376,7 +376,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Modify: `service/src/entries/router.ts`
 - Create: `service/test/integration/holded-webhook.test.ts`
 
-- [ ] `POST /api/webhooks/holded/{connectionId}`: unknown or disconnected connection → 404; bad signature → 401 (➕ also 401 when `x-holded-webhook-id` differs from the stored `webhookId`); the approve upsert (Invoice rows paragraph, no Holded call); the stale-payment cancel (Invoice changes paragraph). A replay is harmless
+- [ ] `POST /api/webhooks/holded/{connectionId}`: unknown or disconnected connection → 404; bad signature → 401; the approve upsert (Invoice rows paragraph, no Holded call); the stale-payment cancel (Invoice changes paragraph). A replay is harmless
 - [ ] write integration tests:
   - `webhooks/invoice-approve.json` creates one invoice row with `documentNumber` `SPK-2026-001` and no `language` (the body says `null`; `invoice-update-approved.json` says `es` for an `en` invoice) and makes no Holded call; `invoice.update` before `invoice.approve` changes nothing; an approved-at-creation `invoice.create` (built from `invoice-create-draft.json` with `isDraft: false` and a `documentNumber`, re-signed in the test; Task 1 could not record one) does too; a draft `invoice.create` writes no row
   - stale cancel: a new pending amount cancels the PENDING payment; the same amount leaves it; a cancelled invoice cancels it; a re-read 404 cancels it; a cancel 400 with the payment still PENDING answers 200; an invoice without a current payment makes no Holded call
@@ -497,11 +497,12 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 
 ### Task 17: E2E harness
 
+**Preconditions:** ⚠️ `HOLDED_E2E_API_KEY` has Full levels (Task 1 preconditions). Check: `GET /api/v2/invoices?limit=1` with it answers 200 (a 403 costs no quota). Exec stops here when it answers 403.
+
 **Files:**
 - Create: `e2e/{package.json,playwright.config.ts,tsconfig.json,.env.example}`, `e2e/scripts/{compose,start,stop,tunnel,seed,scan-logs}.ts`, `e2e/test/{scan-logs,tunnel}.test.ts`, `e2e/specs/support/*`, `e2e/specs/smoke-remote.spec.ts`, `.github/workflows/e2e.yaml`
 - Modify: `compose.yaml`, `Makefile`, `.github/workflows/ci.yaml`, `package.json` (typecheck adds `e2e`), `vite.config.ts` (tests include `e2e/test/**`), `pnpm-lock.yaml`
 
-- [ ] ⚠️ needs the replaced `HOLDED_E2E_API_KEY` (Task 1 preconditions); without it, seed and the specs get 403 on every read
 - [ ] copy the saleor e2e harness without the Saleor parts: the app in compose, one cloudflared quick tunnel, `make e2e`, `e2e-start`, `e2e-run`, `e2e-stop`, `smoke-remote`, and `smoke-remote.spec.ts` (connect, approve, pay by card, check the Holded collection, disconnect)
 - [ ] `scan-logs.ts` scans for the MONEI test key, `HOLDED_E2E_API_KEY`, `whsec_` secrets and the tunnel hosts, in logs and trace zips; test: a trace zip that holds the Holded key fails the scan
 - [ ] `seed.ts` creates a numbering series `E2E-<run id>` and a contact with the placeholder email `e2e+<run id>@example.com`. `stop.ts` deletes what the run created, using Task 1's cleanup finding: the run's payments (`DELETE /api/v2/payments/{id}`, ids from each invoice's `payments_detail`), draft invoices, the contact and the numbering series. Approved invoices cannot be deleted or cancelled (422) and stay in the account; the seed creates the series with `verifactu_excluded: true`. Every run first deletes all webhooks on the dedicated e2e Holded account
@@ -510,13 +511,13 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 
 ### Task 18: E2E specs
 
-**Preconditions:** the Holded account from Task 1 is still active.
+**Preconditions:** the Holded account from Task 1 is still active. ⚠️ `HOLDED_E2E_API_KEY` has Full levels (Task 1 preconditions). Check: `GET /api/v2/invoices?limit=1` with it answers 200 (a 403 costs no quota). Exec stops here when it answers 403.
 
 **Files:**
 - Create: `e2e/specs/{connect,pay-card,partial-and-change}.spec.ts`
 
 - [ ] `connect.spec.ts`: connect with the Holded key and the MONEI test key ("use an API key"); the webhook exists in `GET /api/v2/webhooks`; sign out, sign in with the Holded key; the Connect with MONEI and Reconnect buttons reach a stub broker page (`context.route(...).fulfill`, as saleor `connect.spec.ts`) with the `holded` client and the callback URL; disconnect removes the webhook
-- [ ] `pay-card.spec.ts` (browser locale `es-ES`, so the English checks fail if the invoice language is ignored): create and approve a 121.00 invoice with language `en` by API; it appears in the UI list; copy its link; the first pay page is in Spanish (no Holded read yet, Pages paragraph); press Pagar, go back: the pay page is now in English; press Pay again: the same MONEI payment opens, and the MONEI page is in English; pay with a declined test card, return to the pay page, press Pay, pay with a successful card; the buyer lands on the English "Thank you" page; Holded shows `status: completed` and one `payments_detail` entry of `121.00`; opening the link again and pressing Pay shows the "nothing pending" page
+- [ ] `pay-card.spec.ts` (browser locale `es-ES`, so the English checks fail if the invoice language is ignored): create and approve a 121.00 invoice with language `en` by API; it appears in the UI list; copy its link; the first pay page is in Spanish (no Holded read yet, Pages paragraph); press Pagar, then open the link again: the pay page is now in English; press Pay again: the same MONEI payment opens, and the MONEI page is in English; pay with a declined test card, return to the pay page, press Pay, pay with a successful card; the buyer lands on the English "Thank you" page; Holded shows `status: completed` and one `payments_detail` entry of `121.00`; opening the link again and pressing Pay shows the "nothing pending" page
 - [ ] `partial-and-change.spec.ts`: open the link and press Pagar (payment A); record 21.00 in Holded by API; payment A becomes CANCELED in MONEI; press Pagar again: the MONEI page shows 100.00; pay with the return navigation blocked (`page.route(...).abort()`, as saleor `completeHostedCardByCallback`); poll Holded until `completed`, which proves booking by callback alone
 - [ ] run `make e2e`; all specs must pass
 - [ ] run `make smoke-remote E2E_APP_URL=<tunnel origin>` against the local stack; it must pass
@@ -539,7 +540,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `docs/accounting/holded.mdx`, `i18n/es/docusaurus-plugin-content-docs-docs/current/accounting/holded.mdx`
 - Modify: `docs/changelog.mdx`, `i18n/es/docusaurus-plugin-content-docs-docs/current/changelog.mdx`, `sidebars.ts` (add `'accounting/holded'`)
 
-- [ ] write the page like `accounting/odoo.mdx`: what it does; before you begin (a Holded plan with API access, so not Light, Growth recommended; the merchant key levels per resource, from Task 1: invoices Full, contacts Read, banks Read, webhooks Full (Write alone gives no read); no payments level); connect (Connect with MONEI or an API key, Live or Test); send the link (Copy link into your email or message); what is recorded in Holded; test mode; limits; revoke old keys after Reconnect or disconnect
+- [ ] write the page like `accounting/odoo.mdx`: what it does; before you begin (a Holded plan with API access, so not Light, Growth recommended; the merchant key levels per resource: invoices Full, contacts Read, banks Read, webhooks Full (Task 1 proved that Write alone gives no read; the rest is from the spec scopes, and e2e `connect.spec.ts` should use a key with exactly these levels to prove it); no payments level); connect (Connect with MONEI or an API key, Live or Test); send the link (Copy link into your email or message); what is recorded in Holded; test mode; limits; revoke old keys after Reconnect or disconnect
 - [ ] add the Spanish page and a changelog bullet in both languages
 - [ ] run the docs build; it must pass; curl every docs.monei.com link in the page
 
@@ -553,7 +554,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 
 ### Task 22: Update documentation
 
-- [ ] `README.md` in the saleor style: overview, deploy (MONEI-hosted, or your own AWS stack), connect, take payments (Copy link), how a payment is recorded in Holded, and **Limits**: test payments are recorded as collections; test-mode callbacks retry only 3 times; no email sent by the connector; the MONEI payment page follows the invoice language only on the standard MONEI domain; no refunds to Holded; EUR only; one Holded account per MONEI account; no links for invoices approved before connect or while the webhook was disabled or missing; Holded quota shared with other integrations (about 5 calls per payment); once a payment succeeds (even if refunded), a remaining amount cannot be paid by link; Reconnect keeps links working, but disconnect and a new connect make links already sent invalid; revoke old MONEI keys in MONEI after Reconnect, disconnect or a refused Connect (20 active keys block every Connect plugin of the account); keys of a disconnected connection are kept up to 90 days
+- [ ] `README.md` in the saleor style: overview, deploy (MONEI-hosted, or your own AWS stack), connect, take payments (Copy link), how a payment is recorded in Holded, and **Limits**: test payments are recorded as collections, and Holded may not show the connector's payment description; the first page of a link follows the browser language until the buyer presses Pay; test-mode callbacks retry only 3 times; no email sent by the connector; the MONEI payment page follows the invoice language only on the standard MONEI domain; no refunds to Holded; EUR only; one Holded account per MONEI account; no links for invoices approved before connect or while the webhook was disabled or missing; Holded quota shared with other integrations (about 5 calls per payment); once a payment succeeds (even if refunded), a remaining amount cannot be paid by link; Reconnect keeps links working, but disconnect and a new connect make links already sent invalid; revoke old MONEI keys in MONEI after Reconnect, disconnect or a refused Connect (20 active keys block every Connect plugin of the account); keys of a disconnected connection are kept up to 90 days
 - [ ] `CONTRIBUTING.md`: develop, test, e2e (secrets, Holded account, quota budget), smoke, release
 
 ## Post-Completion

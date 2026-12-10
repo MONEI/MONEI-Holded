@@ -10,7 +10,7 @@ Holded trial account, number format comma, API v2 at `https://api.holded.com`. T
 | What does a missing scope return? | 403, `application/problem+json`, `detail: "Insufficient permissions: <scope> required."` (for example `sales:invoices.read`, `sales:invoices.write`, `contacts:contacts.read`, `accounting:payments.read`, `developers:webhooks.read`). The body names the scope. Fixtures `error-missing-read-scope.json`, `error-missing-write-scope.json`. |
 | Write probe `POST /invoices/000000000000000000000000/payments` | Without `sales:invoices.write`: 403 (the scope is checked first). With it: 404 `"Document with ID 000000000000000000000000 not found"` (`invoice-payment-probe-not-found.json`). The probe works: 404 = allowed, 403 = scope missing. |
 | `GET /invoices/000000000000000000000000` with the read scope | 404, `detail: "Not Found"` (`invoice-not-found.json`). |
-| Levels the connector needs | Invoices Full (read the invoice, record the payment), Contacts Read, Banks Read (treasury picker), Webhooks Full (list, get, create, enable, delete). No payments level: the payment POST uses `sales:invoices.write`, and bookings are found through the invoice (below). The e2e key also needs Write on invoicing settings and Full on contacts and payments (seed and cleanup). |
+| Levels the connector needs (from the spec scopes; only "Write gives no read" was run) | Invoices Full (read the invoice, record the payment), Contacts Read, Banks Read (treasury picker), Webhooks Full (list, get, create, enable, delete). No payments level: the payment POST uses `sales:invoices.write`, and bookings are found through the invoice (below). The e2e key also needs Write on invoicing settings and Full on contacts and payments (seed and cleanup). |
 | Scopes per endpoint | In the OpenAPI spec, `security[].bearerAuth`. `GET /webhooks`, `GET /webhooks/{id}` and `GET /webhooks/events` need `developers:webhooks.read`; create, enable and delete need `developers:webhooks.write`. `POST /invoices/{id}/payments` needs `sales:invoices.write` (not a payments scope). `GET /payments` needs `accounting:payments.read`. |
 
 ## Quota and rate limit
@@ -76,7 +76,7 @@ Holded trial account, number format comma, API v2 at `https://api.holded.com`. T
 
 ## Left in the trial account
 
-Two approved invoices, `SPK-2026-001` (1234.56) and `SPK-2026-002` (121.00), with no payments, whose contact and series are deleted. No webhook is left: each delete was proven by a later create for the same event (201), and the last webhook was deleted the same way as the proven ones.
+Two approved invoices, `SPK-2026-001` (1234.56) and `SPK-2026-002` (121.00), with no payments, whose contact and series are deleted. No webhook should be left: the deletes of W1 (both keys), W3 and W4 (narrow key) and W6 were proven by a later create for the same events (201); the last deletes, of W5 and W7, answered 204 but were not proven (a delete answers 204 for a missing id too).
 
 ## Fixtures not captured
 
