@@ -3,6 +3,8 @@ import { HoldedError } from "../holded/schemas.ts";
 import { log } from "../log.ts";
 import { readMoneiHttpStatus } from "../monei/errors.ts";
 
+const axiosErrorNames = new Set(["AxiosError", "CanceledError"]);
+
 export function respondJson(value: unknown, status = 200, headers: Record<string, string> = {}) {
   return Response.json(value, { status, headers: { "cache-control": "no-store", ...headers } });
 }
@@ -30,7 +32,8 @@ export function failUpstream(event: string, ids: Record<string, string | undefin
       ? fail(503, "Holded is not available right now. Try again later.")
       : fail(502, "Holded gave an unexpected answer. Try again later.");
   }
-  if (readMoneiHttpStatus(error) !== undefined || (error instanceof Error && error.name === "AxiosError")) {
+  // A deadline abort reaches here as axios's CanceledError, with no status.
+  if (readMoneiHttpStatus(error) !== undefined || (error instanceof Error && axiosErrorNames.has(error.name))) {
     log("warning", event, ids, error);
     return fail(502, "MONEI is not available right now. Try again later.");
   }

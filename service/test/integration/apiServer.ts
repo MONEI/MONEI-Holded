@@ -17,7 +17,7 @@ export const holdedApi = "https://api.holded.test";
 export const moneiApi = "https://api.monei.com";
 export const missingId = "000000000000000000000000";
 
-const env = readEnv({
+export const testEnv = readEnv({
   STAGE: "local",
   PUBLIC_BASE_URL: publicBaseUrl,
   AWS_REGION: "eu-west-1",
@@ -91,8 +91,8 @@ export function mockAllowed(accountId: string, livemode = false) {
 
 export function useApiServer() {
   const table = useLocalTable();
-  const server = createNodeServer({ env, router: createRouter({ env, table }) });
-  const secrets = createSecrets(env);
+  const server = createNodeServer({ env: testEnv, router: createRouter({ env: testEnv, table }) });
+  const secrets = createSecrets(testEnv);
   const connections = createConnections(table);
   const invoices = createInvoices(table);
   const sessions = createSessions(secrets);

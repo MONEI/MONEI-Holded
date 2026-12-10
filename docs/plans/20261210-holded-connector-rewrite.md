@@ -363,7 +363,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 **Files:**
 - Create: `service/src/handlers/{session,connection,treasuries}.ts`, `service/src/connection/{holdedChecks,create,health}.ts`, `service/src/http/writeGuard.ts`, ➕ `service/src/handlers/context.ts` (shared request context), `service/src/http/respond.ts` (JSON replies, body read, upstream failure answer)
 - Modify: `service/src/entries/router.ts`, ➕ `service/src/session.ts` (sign-out cookie), `service/src/monei/credentials.ts` (shared MONEI key check), `service/test/unit/session.test.ts`
-- Create: `service/test/integration/{session,connection-api,auth,write-guard}.test.ts`, ➕ `service/test/integration/apiServer.ts` (server, table and nock helpers)
+- Create: `service/test/integration/{session,connection-api,auth,write-guard}.test.ts`, ➕ `service/test/integration/apiServer.ts` (server, table and nock helpers), `service/test/integration/credentials.test.ts` (replaces `test/unit/credentials.test.ts`: `readMoneiKeyMode` is no longer exported, its rows go through `verifyMoneiKey`), `service/test/unit/respond.test.ts` (a MONEI deadline abort answers 502)
 
 - ➕ Task 7: `createSessions(secrets)` returns `createSessionCookie` and `readSessionCookie(cookieHeader)` (returns the `connectionId` or `undefined`); the cookie is `__Host-holded-session` with `Path=/`. Sign out needs its own expiring `Set-Cookie`.
 

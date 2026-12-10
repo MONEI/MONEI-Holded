@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import nock from "nock";
 import { describe, expect, it } from "vitest";
+import { createConnection } from "../../src/connection/create.ts";
+import { Deadline } from "../../src/deadline.ts";
+import { createAppContext } from "../../src/handlers/context.ts";
 import { createPayLinks } from "../../src/payLink.ts";
 import {
   buildOurUrl,
@@ -12,10 +15,12 @@ import {
   moneiApi,
   publicBaseUrl,
   readFixture,
+  testEnv,
   useApiServer,
 } from "./apiServer.ts";
 
-const { call, seedConnection, buildCookie, connections, invoices, secrets } = useApiServer();
+const { table, call, seedConnection, buildCookie, connections, invoices, secrets } = useApiServer();
+const ctx = createAppContext(testEnv, table);
 const payLinks = createPayLinks(secrets);
 
 const holdedKey = "holded-connect-key";
@@ -116,7 +121,8 @@ describe("manual connect", () => {
     expect(await connections.getByAccount(accountId)).toBeUndefined();
   });
 
-  it("deletes our stale webhooks and leaves every other webhook alone", async () => {
+  // Eight table writes: DynamoDB Local slows while the purge test runs in parallel.
+  it("deletes our stale webhooks and leaves every other webhook alone", { timeout: 20_000 }, async () => {
     const disconnected = await seedConnection({ webhook: { id: "6b1b000000000000000000e1", secret: "whsec_e" } });
     await connections.disconnect(disconnected.connectionId);
     const active = await seedConnection({ webhook: { id: "6b1b000000000000000000e2", secret: "whsec_f" } });
@@ -173,6 +179,21 @@ describe("manual connect", () => {
   });
 });
 
+// The handler checks the account first; this is the race with a connect that lands in between.
+it("createConnection refuses an account connected meanwhile and creates no webhook", async () => {
+  const { moneiAccountId } = await seedConnection();
+  const create = mockWebhookCreate(holded(holdedKey));
+
+  const result = await createConnection(
+    { moneiAccountId, mode: "test", moneiKey, holdedKey },
+    ctx.openHolded(holdedKey, new Deadline()),
+    ctx,
+  );
+
+  expect(result).toEqual({ alreadyConnected: true });
+  expect(create.isDone()).toBe(false);
+});
+
 describe("PUT /api/connection", () => {
   it("replaces the MONEI key with a key of the same account", async () => {
     const { connectionId, moneiAccountId } = await seedConnection({ moneiKey: "pk_test_old" });
@@ -222,7 +243,10 @@ describe("PUT /api/connection", () => {
     ["accepts a key that reads our newest invoice", 200, 204],
     ["refuses a key that gets 404 on it", 404, 400],
   ])("with the webhook missing, %s", async (_case, holdedStatus, status) => {
-    const { connectionId } = await seedConnection();
+    // As after a sweep 404: the old webhook id stays, the health says missing.
+    const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000a3", secret: "whsec_m" } });
+    const stored = await connections.get(connectionId);
+    await connections.setHealth(connectionId, stored?.holdedKey ?? "", { webhook: "missing" });
     await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");
     const scope = holded("holded-new-key");
     mockProbes(scope);
@@ -375,7 +399,7 @@ describe("DELETE /api/connection", () => {
 
     expect(response.status).toBe(204);
     expect(remove.isDone()).toBe(true);
-    expect(monei.isDone()).toBe(false);
+    expect(monei.pendingMocks()).toHaveLength(2);
     expect((await connections.get(connectionId))?.disconnectedAt).toEqual(expect.any(Number));
     expect(await connections.create({ moneiAccountId, mode: "test", moneiKey: "enc", holdedKey: "enc" })).toEqual(
       expect.any(String),

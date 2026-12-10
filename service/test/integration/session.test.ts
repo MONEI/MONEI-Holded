@@ -105,3 +105,13 @@ it("signs out with an expired session cookie", async () => {
   expect(response.status).toBe(204);
   expect(response.headers.get("set-cookie")).toContain("__Host-holded-session=; Max-Age=0");
 });
+
+// An outage must not read as a wrong key: the merchant would replace a working key.
+it("answers 503 with no session when Holded is down", async () => {
+  holded(holdedKey).get("/api/v2/webhooks").reply(503);
+
+  const response = await call("POST", "/api/session", { body: { holdedKey } });
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get("set-cookie")).toBeNull();
+});
