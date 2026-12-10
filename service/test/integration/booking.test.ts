@@ -1,9 +1,10 @@
+import nock from "nock";
 import { describe, expect, it, vi } from "vitest";
 import { bookPayment } from "../../src/booking/book.ts";
 import type { BookingFields } from "../../src/db/bookings.ts";
 import { Deadline } from "../../src/deadline.ts";
 import { createAppContext } from "../../src/handlers/context.ts";
-import { holded, readFixture, testEnv } from "./apiServer.ts";
+import { holded, moneiApi, readFixture, testEnv } from "./apiServer.ts";
 import {
   buildPayment,
   createdAt,
@@ -109,6 +110,22 @@ describe("an earlier POST with a lost answer", () => {
       nextAttemptAt: now + 2 * minute,
       attempts: 0,
     });
+  });
+});
+
+it("retries later, with no POST, when the MONEI read before the POST fails", async () => {
+  const { connectionId } = await seedPaidInvoice();
+  mockInvoice();
+  nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(500, { message: "Internal error" });
+  const otherCalls = recordOtherHoldedCalls();
+
+  await book(connectionId);
+
+  expect(otherCalls).toEqual([]);
+  expect(await bookings.get(connectionId, paymentId)).toMatchObject({
+    state: "toBook",
+    attempts: 1,
+    nextAttemptAt: now + 15 * minute,
   });
 });
 

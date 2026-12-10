@@ -65,6 +65,17 @@ describe("booking POST", () => {
     expect((await bookings.get(connectionId, paymentId))?.state).toBe("booked");
   });
 
+  it("books a live payment with a description without TEST", async () => {
+    const { connectionId, moneiAccountId } = await seedPaidInvoice({ isLive: true });
+    mockPayment(buildPayment(moneiAccountId, { livemode: true }));
+    mockInvoice();
+    const bodies = mockBookingPost();
+
+    await sendCallback(connectionId);
+
+    expect(bodies).toEqual([expect.objectContaining({ description: `MONEI ${paymentId} · card` })]);
+  });
+
   it("books a payment first seen as PAID_OUT on the Madrid day of createdAt", async () => {
     const { connectionId, moneiAccountId } = await seedPaidInvoice();
     // updatedAt of a payout is the payout time, 2026-12-11T14:40:00Z.
@@ -133,6 +144,7 @@ describe("ignored callbacks", () => {
   it.each([
     ["the payment is gone (fetch 404)", 404, {}],
     ["the payment belongs to another MONEI account", 200, { accountId: "acct-other" }],
+    ["a live payment reaches a test connection", 200, { livemode: true }],
     ["its orderId names no invoice row of this connection", 200, { orderId: "6b1affffffffffffffffffff" }],
     // The callback body says SUCCEEDED; only the fetched status counts.
     ["the fetched payment is still PENDING", 200, { status: "PENDING" }],
@@ -170,11 +182,11 @@ describe("ignored callbacks", () => {
 
 describe("MONEI fetch failures", () => {
   it.each([
-    ["a 500", 500, false, "warning"],
-    ["a 401 for an active connection", 401, false, "critical"],
+    ["a 500", "warning", 500, false],
+    ["a 401 for an active connection", "critical", 401, false],
     // That merchant was told to revoke the old key.
-    ["a 401 for a disconnected connection", 401, true, "warning"],
-  ])("answers 502 to %s, so MONEI retries, and logs at %s", async (_case, status, isDisconnected, level) => {
+    ["a 401 for a disconnected connection", "warning", 401, true],
+  ])("answers 502 to %s, so MONEI retries, and logs at %s", async (_case, level, status, isDisconnected) => {
     const { connectionId } = await seedPaidInvoice();
     if (isDisconnected) await connections.disconnect(connectionId);
     nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(status, { message: "Failed" });
@@ -270,6 +282,22 @@ describe("Holded failures through the callback", () => {
       attempts: 1,
       nextAttemptAt: now + 15 * minute,
     });
+  });
+
+  it("doubles the wait per spent attempt, up to 6 h", async () => {
+    const { connectionId, moneiAccountId } = await seedPaidInvoice();
+    await bookings.markToBook(connectionId, paymentId, { invoiceId, amount: 12100, method: "card", paidAt: createdAt * 1000 });
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await bookings.markRetry(connectionId, paymentId, now, { spendAttempt: true });
+    }
+    mockPayment(buildPayment(moneiAccountId));
+    mockInvoice();
+    mockFailingPost(503);
+
+    await sendCallback(connectionId);
+
+    // 15 minutes doubled 5 times is 8 h.
+    expect(await bookings.get(connectionId, paymentId)).toMatchObject({ attempts: 6, nextAttemptAt: now + 6 * hour });
   });
 
   it("waits for the reset of a month 429 without spending an attempt", async () => {

@@ -6,6 +6,7 @@ import type { Connection } from "../handlers/session.ts";
 import { HoldedError } from "../holded/schemas.ts";
 import { log } from "../log.ts";
 import { createMoneiClient } from "../monei/client.ts";
+import { MoneiAuthError } from "../monei/errors.ts";
 import { toMadridDate } from "./madridDate.ts";
 
 // About 3 days of retries for a Holded outage; a month 429 or a Holded 401 spends none.
@@ -166,5 +167,11 @@ async function recordFailure(ctx: AppContext, connection: Connection, booking: B
   }
   const delay = Math.min(RETRY_BASE_MS * 2 ** booking.attempts, RETRY_MAX_MS);
   await ctx.bookings.markRetry(connectionId, paymentId, now + delay, { spendAttempt: true });
-  log(error instanceof HoldedError ? "warning" : "error", "booking_retry_later", ids, error);
+  log(readRetryLogLevel(connection, error), "booking_retry_later", ids, error);
+}
+
+// A disconnected connection's merchant was told to revoke the old MONEI key.
+function readRetryLogLevel(connection: Connection, error: unknown) {
+  if (error instanceof MoneiAuthError) return connection.disconnectedAt === undefined ? "critical" : "warning";
+  return error instanceof HoldedError ? "warning" : "error";
 }
