@@ -13,6 +13,18 @@ services:
       timeout: 3s
       retries: 30
 
+  # Tests only, in memory as in CI: the disk-backed dev table stalls requests past the test
+  # timeout while the purge test writes 1,200 items.
+  dynamodb-test:
+    image: amazon/dynamodb-local:3.3.2
+    profiles: [dev]
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb", "-disableTelemetry"]
+    healthcheck:
+      test: ["CMD", "curl", "--silent", "--output", "/dev/null", "http://127.0.0.1:8000"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   app:
     build:
       context: .

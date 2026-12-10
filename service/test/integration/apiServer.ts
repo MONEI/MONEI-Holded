@@ -100,7 +100,7 @@ export function useApiServer() {
 
   beforeAll(async () => {
     nock.disableNetConnect();
-    nock.enableNetConnect(/^(?:127\.0\.0\.1|localhost|dynamodb-local):\d+$/);
+    nock.enableNetConnect(/^(?:127\.0\.0\.1|localhost|dynamodb-local|dynamodb-test):\d+$/);
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();

@@ -18,5 +18,5 @@ typecheck:
 	$(RUN_APP) pnpm typecheck
 
 test:
-	$(COMPOSE) up -d --wait dynamodb-local
-	$(RUN_APP) pnpm test
+	$(COMPOSE) up -d --wait dynamodb-test
+	$(COMPOSE) run --build --rm --no-deps -e DYNAMODB_ENDPOINT=http://dynamodb-test:8000 app pnpm test
