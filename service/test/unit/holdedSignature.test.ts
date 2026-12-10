@@ -25,6 +25,12 @@ it("refuses the HMAC of the date and the body", () => {
   expect(verifiesHoldedSignature({ rawBody, header: dated, secret })).toBe(false);
 });
 
+// A connection whose webhook is missing may hold no secret; an empty key must not verify.
+it("refuses every header when the secret is empty", () => {
+  const emptyKeyed = `sha256=${createHmac("sha256", "").update(rawBody).digest("hex")}`;
+  expect(verifiesHoldedSignature({ rawBody, header: emptyKeyed, secret: "" })).toBe(false);
+});
+
 it.each([
   ["a header without sha256=", header.replace("sha256=", "")],
   ["an empty header", ""],

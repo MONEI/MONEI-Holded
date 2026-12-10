@@ -42,10 +42,12 @@ it("sets a cookie that scripts cannot read and other sites cannot send, for 12 h
   );
 });
 
-it("refuses a cookie after 12 hours", async () => {
+it("accepts a cookie for 12 hours and refuses it after", async () => {
   const header = toCookieHeader(await createSessionCookie(connectionId));
-  vi.setSystemTime(new Date("2026-12-11T00:00:00Z"));
+  vi.setSystemTime(new Date("2026-12-10T23:59:59Z"));
+  expect(await readSessionCookie(header)).toBe(connectionId);
 
+  vi.setSystemTime(new Date("2026-12-11T00:00:00Z"));
   expect(await readSessionCookie(header)).toBeUndefined();
 });
 

@@ -37,4 +37,8 @@ describe("formatHoldedAmount", () => {
   it("refuses a negative amount, so a booking never records a refund as a payment", () => {
     expect(() => formatHoldedAmount(-100)).toThrow(RangeError);
   });
+
+  it("refuses a fractional cent amount instead of rounding it", () => {
+    expect(() => formatHoldedAmount(1.5)).toThrow(RangeError);
+  });
 });
