@@ -142,6 +142,8 @@ export function useApiServer() {
     return fetch(`${origin}${path}`, {
       method,
       headers,
+      // A pay POST answers with a redirect to MONEI; tests read its Location.
+      redirect: "manual",
       body: options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
     });
   }

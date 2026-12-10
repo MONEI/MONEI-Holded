@@ -221,6 +221,59 @@ describe("stale payment cancel", () => {
     expect(reread.isDone()).toBe(true);
   });
 
+  // A pay POST holds the invoice lock from its Holded read until it sets the current payment.
+  // An update that lands in between must come again, so it sees the new payment.
+  it("answers 503 to an update for an invoice with no current payment while a pay POST holds the lock", async () => {
+    const connectionId = await seedWebhookConnection();
+    await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");
+    const lock = await locks.take(connectionId, invoiceId);
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(503);
+    await lock?.release();
+  });
+
+  it("answers 503 to an update for a FAILED current payment while a pay POST holds the lock", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    const read = mockPayment("FAILED", 123456);
+    const lock = await locks.take(connectionId, invoiceId);
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(503);
+    expect(read.isDone()).toBe(true);
+    await lock?.release();
+  });
+
+  it("answers 200 to an update for a FAILED current payment when no pay POST holds the lock", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    const read = mockPayment("FAILED", 123456);
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(200);
+    expect(read.isDone()).toBe(true);
+  });
+
+  it("answers 503 when a pay POST sets a new current payment between the row read and the lock", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    // The POST finishes (new payment set, lock released) while the webhook reads the old payment.
+    nock(moneiApi)
+      .get(`/v1/payments/${paymentId}`)
+      .reply(async () => {
+        await invoices.setCurrentPayment(connectionId, invoiceId, "b2c3d4e5f60718293a4b5c6d");
+        return [200, { id: paymentId, status: "FAILED", amount: 123456, currency: "EUR" }];
+      });
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(503);
+  });
+
   it("answers 503 while the invoice lock is held", async () => {
     const connectionId = await seedWebhookConnection();
     await seedInvoiceWithPayment(connectionId);

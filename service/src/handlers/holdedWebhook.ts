@@ -5,6 +5,7 @@ import { verifiesHoldedSignature } from "../holded/signature.ts";
 import { log } from "../log.ts";
 import { createMoneiClient } from "../monei/client.ts";
 import { MoneiAuthError } from "../monei/errors.ts";
+import { isFinishedUnpaid, isPayableAt } from "../pay/decide.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
 import type { Connection } from "./session.ts";
 
@@ -69,36 +70,33 @@ export async function receiveHoldedWebhook(request: Request, ctx: AppContext, co
   return respondOk();
 }
 
-function isPayableAt(invoice: HoldedInvoice, amount: number) {
-  return (
-    !invoice.draft &&
-    invoice.status !== "cancelled" &&
-    invoice.status !== "completed" &&
-    invoice.currency === "EUR" &&
-    invoice.pendingAmount === amount
-  );
-}
-
-/** A PENDING payment for an amount the invoice no longer asks for must not be paid. */
+/**
+ * A PENDING payment for an amount the invoice no longer asks for must not be paid. With no
+ * current payment, or one a pay POST replaces (FAILED, CANCELED, EXPIRED), a pay POST that holds
+ * the lock may be creating a payment from an invoice read older than this change: answer 503, so
+ * Holded delivers the event again and that redelivery sees the new payment.
+ */
 async function cancelStalePayment(ctx: AppContext, connection: Connection, invoiceId: string) {
   const { connectionId } = connection;
   const ids = { connectionId, invoiceId };
   const row = await ctx.invoices.get(connectionId, invoiceId);
   if (!row) return respondOk();
   await ctx.invoices.dropHoldedRead(connectionId, invoiceId);
-  if (!row.paymentId) return respondOk();
   const paymentId = row.paymentId;
 
   let lock: Awaited<ReturnType<AppContext["locks"]["take"]>>;
   try {
     const deadline = createRequestDeadline();
     const monei = createMoneiClient(await ctx.secrets.decrypt(connection.moneiKey), deadline);
-    const payment = await monei.getPayment(paymentId);
+    const payment = paymentId ? await monei.getPayment(paymentId) : undefined;
     // Checked before the lock: the update our own booking fires arrives while the booking holds it.
-    if (payment.status !== "PENDING") return respondOk();
-    // A payment that moves on after this read is safe: MONEI refuses to cancel it.
+    if (payment && payment.status !== "PENDING" && !isFinishedUnpaid(payment.status)) return respondOk();
+    // A payment that moves on after the MONEI read is safe: MONEI refuses to cancel it.
     lock = await ctx.locks.take(connectionId, invoiceId);
     if (!lock) return respondRetryLater();
+    // A pay POST that finished before the lock set another payment from an older invoice read.
+    if ((await ctx.invoices.get(connectionId, invoiceId))?.paymentId !== paymentId) return respondRetryLater();
+    if (payment?.status !== "PENDING" || !paymentId) return respondOk();
 
     let invoice: HoldedInvoice | undefined;
     try {

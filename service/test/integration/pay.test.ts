@@ -1,0 +1,428 @@
+import nock from "nock";
+import { describe, expect, it, vi } from "vitest";
+import { createPayLinks } from "../../src/payLink.ts";
+import { holded, moneiApi, publicBaseUrl, readFixture } from "./apiServer.ts";
+import {
+  buildPayment,
+  holdedKey,
+  invoiceId,
+  mockBookingPost,
+  mockInvoice,
+  mockPayment,
+  now,
+  paymentId,
+  recordOtherHoldedCalls,
+  usePaidInvoice,
+} from "./paidInvoice.ts";
+
+const { call, secrets, invoices, payments, bookings, connections, seedPaidInvoice } = usePaidInvoice();
+const payLinks = createPayLinks(secrets);
+
+/** `contact_id` of `invoice-approved-fr.json`. */
+const contactId = "6b1ae0728ac4976d5d01e0f4";
+const newPaymentId = "b1c2d3e4f5a60718293a4b5c6d7e8f9012345678";
+const redirectUrl = `https://secure.monei.com/payments/${newPaymentId}`;
+
+async function seedPayLink() {
+  const seeded = await seedPaidInvoice();
+  const token = await payLinks.createPayToken({ connectionId: seeded.connectionId, invoiceId });
+  return { ...seeded, token };
+}
+
+function openPage(token: string, { query = "", acceptLanguage }: { query?: string; acceptLanguage?: string } = {}) {
+  return call("GET", `/api/pay/${token}${query}`, {
+    origin: undefined,
+    headers: acceptLanguage ? { "accept-language": acceptLanguage } : {},
+  });
+}
+
+/** What the "Pagar" form sends: urlencoded, no Origin. */
+function pressPay(token: string) {
+  return call("POST", `/api/pay/${token}`, {
+    rawBody: "",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    origin: undefined,
+  });
+}
+
+/** One Holded read of the invoice: 121.00 EUR pending, in `language`. */
+function mockHoldedInvoice(override: Record<string, unknown> = {}) {
+  const { body } = readFixture("invoice-approved-fr.json");
+  return holded(holdedKey)
+    .get(`/api/v2/invoices/${invoiceId}`)
+    .reply(200, { ...body, language: "es", ...override });
+}
+
+function mockContact(override: Record<string, unknown> = {}) {
+  const { body } = readFixture("contact.json");
+  return holded(holdedKey).get(`/api/v2/contacts/${contactId}`).reply(200, { ...body, ...override });
+}
+
+function mockGetPayment(id: string, payment: Record<string, unknown>) {
+  return nock(moneiApi).get(`/v1/payments/${id}`).reply(200, { id, currency: "EUR", ...payment });
+}
+
+/** One accepted create; its JSON bodies are pushed to the returned list. */
+function mockCreate({ id = newPaymentId, url = redirectUrl } = {}) {
+  const bodies: Record<string, unknown>[] = [];
+  nock(moneiApi)
+    .post("/v1/payments", (body) => {
+      bodies.push(body);
+      return true;
+    })
+    .reply(200, { id, status: "PENDING", amount: 12100, nextAction: { type: "CONFIRM", redirectUrl: url } });
+  return bodies;
+}
+
+function mockCancel(id: string, status = 200) {
+  return nock(moneiApi)
+    .post(`/v1/payments/${id}/cancel`)
+    .reply(
+      status,
+      status === 200 ? { id, status: "CANCELED" } : { status: "ERROR", statusCode: status, message: "The payment cannot be canceled" },
+    );
+}
+
+async function seedCurrentPayment(connectionId: string, id = paymentId) {
+  await invoices.setCurrentPayment(connectionId, invoiceId, id);
+}
+
+async function seedHoldedRead(connectionId: string, language?: string) {
+  await invoices.setHoldedRead(connectionId, invoiceId, {
+    pendingAmount: 12100,
+    currency: "EUR",
+    status: "pending",
+    draft: false,
+    readAt: Date.now(),
+    language,
+  });
+}
+
+describe("GET", () => {
+  it("renders the pay form from our row in the invoice language a POST stored, with no MONEI or Holded call", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedHoldedRead(connectionId, "en");
+
+    const response = await openPage(token, { acceptLanguage: "fr" });
+
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain("<title>Invoice F-2026-001</title>");
+    expect(html).toContain(`<form method="post" action="${publicBaseUrl}/api/pay/${token}">`);
+    expect(html).toContain(">Pay</button>");
+  });
+
+  it("follows Accept-Language before any POST has read the invoice", async () => {
+    const { token } = await seedPayLink();
+
+    const html = await (await openPage(token, { acceptLanguage: "fr" })).text();
+
+    expect(html).toContain(">Payer</button>");
+  });
+
+  it("renders a bad token as an invalid link in the Accept-Language choice", async () => {
+    const response = await openPage("not-a-token", { acceptLanguage: "fr" });
+
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain("Lien non valide");
+  });
+
+  it("escapes the invoice number", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await invoices.upsertFromWebhook(connectionId, invoiceId, '<script>alert("x")</script>');
+
+    const html = await (await openPage(token)).text();
+
+    expect(html).toContain("Factura &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
+    expect(html).not.toContain("<script>");
+  });
+});
+
+describe("POST", () => {
+  it("creates the payment of the first press and redirects to it in the invoice language", async () => {
+    const { connectionId, token } = await seedPayLink();
+    mockHoldedInvoice({ language: "en" });
+    mockContact();
+    const created = mockCreate({ url: `${redirectUrl}?ref=1` });
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(`${redirectUrl}?ref=1&locale=en`);
+    const payUrl = `${publicBaseUrl}/api/pay/${token}`;
+    expect(created).toEqual([
+      {
+        amount: 12100,
+        currency: "EUR",
+        orderId: invoiceId,
+        description: "Invoice F-2026-001",
+        autoRecover: false,
+        callbackUrl: `${publicBaseUrl}/api/callbacks/monei/${connectionId}`,
+        completeUrl: `${payUrl}?return=1`,
+        failUrl: payUrl,
+        cancelUrl: payUrl,
+        customer: { email: "buyer@example.com", name: "Fixture Contact" },
+      },
+    ]);
+    expect(await payments.get(connectionId, newPaymentId)).toMatchObject({ invoiceId });
+    expect((await invoices.get(connectionId, invoiceId))?.paymentId).toBe(newPaymentId);
+  });
+
+  it.each([
+    [{ email: "not-an-email" }, { name: "Fixture Contact" }],
+    [{ name: "Ana <ana@example.com>" }, { email: "buyer@example.com" }],
+  ])("leaves out a contact field MONEI would refuse: %o", async (contact, customer) => {
+    const { token } = await seedPayLink();
+    mockHoldedInvoice();
+    mockContact(contact);
+    const created = mockCreate();
+
+    await pressPay(token);
+
+    expect(created[0]?.customer).toEqual(customer);
+  });
+
+  it("reuses the PENDING payment within 5 minutes with no Holded call and no create", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    await seedHoldedRead(connectionId, "en");
+    mockGetPayment(paymentId, { status: "PENDING", amount: 12100, nextAction: { type: "CONFIRM", redirectUrl } });
+    const holdedCalls = recordOtherHoldedCalls();
+
+    const response = await pressPay(token);
+
+    expect(response.headers.get("location")).toBe(`${redirectUrl}?locale=en`);
+    expect(holdedCalls).toEqual([]);
+  });
+
+  it("creates a new payment from the cached amount after a FAILED one, with no Holded call", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    await seedHoldedRead(connectionId);
+    mockGetPayment(paymentId, { status: "FAILED", amount: 12100 });
+    const created = mockCreate();
+    const holdedCalls = recordOtherHoldedCalls();
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(303);
+    expect(created[0]).toMatchObject({ amount: 12100 });
+    // A cached read has no contact.
+    expect(created[0]).not.toHaveProperty("customer");
+    expect(holdedCalls).toEqual([]);
+    expect((await invoices.get(connectionId, invoiceId))?.paymentId).toBe(newPaymentId);
+  });
+
+  it("reads Holded once after 5 minutes and refreshes the cached read", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    await seedHoldedRead(connectionId);
+    vi.setSystemTime(now + 5 * 60_000);
+    mockGetPayment(paymentId, { status: "PENDING", amount: 12100, nextAction: { type: "CONFIRM", redirectUrl } });
+    const read = mockHoldedInvoice();
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(303);
+    expect(read.isDone()).toBe(true);
+    expect((await invoices.get(connectionId, invoiceId))?.holded?.readAt).toBe(now + 5 * 60_000);
+  });
+
+  it("cancels the old payment before it creates one for a changed amount", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    mockGetPayment(paymentId, { status: "PENDING", amount: 10000 });
+    mockHoldedInvoice();
+    mockContact();
+    const calls: string[] = [];
+    nock(moneiApi)
+      .post(`/v1/payments/${paymentId}/cancel`)
+      .reply(() => {
+        calls.push("cancel");
+        return [200, { id: paymentId, status: "CANCELED" }];
+      })
+      .post("/v1/payments")
+      .reply(() => {
+        calls.push("create");
+        return [200, { id: newPaymentId, status: "PENDING", amount: 12100, nextAction: { redirectUrl } }];
+      });
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(303);
+    expect(calls).toEqual(["cancel", "create"]);
+  });
+
+  it("shows payment in progress when MONEI refuses the cancel and the payment is still PENDING", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    mockGetPayment(paymentId, { status: "PENDING", amount: 10000 });
+    mockHoldedInvoice();
+    mockCancel(paymentId, 400);
+    mockGetPayment(paymentId, { status: "PENDING", amount: 10000 });
+    const created = mockCreate();
+
+    const response = await pressPay(token);
+
+    expect(await response.text()).toContain("Pago en curso");
+    expect(created).toEqual([]);
+  });
+
+  it("creates a new payment when MONEI refuses the cancel because the payment just expired", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    mockGetPayment(paymentId, { status: "PENDING", amount: 10000 });
+    mockHoldedInvoice();
+    mockCancel(paymentId, 400);
+    mockGetPayment(paymentId, { status: "EXPIRED", amount: 10000 });
+    mockContact();
+    const created = mockCreate();
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(303);
+    expect(created).toHaveLength(1);
+  });
+
+  it.each([
+    [`The order "${invoiceId}" has already been paid`, "Contacta con el comercio"],
+    ['Invalid email address at "customer.email"', "No disponible"],
+  ])("answers a create 400 %j with %s", async (message, title) => {
+    const { token } = await seedPayLink();
+    mockHoldedInvoice();
+    mockContact();
+    nock(moneiApi).post("/v1/payments").reply(400, { status: "ERROR", statusCode: 400, message });
+
+    expect(await (await pressPay(token)).text()).toContain(title);
+  });
+
+  it("shows not available when MONEI refuses the key", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(401, { message: "Unauthorized" });
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("No disponible");
+  });
+
+  it("shows not available when Holded answers 503", async () => {
+    const { token } = await seedPayLink();
+    holded(holdedKey).get(`/api/v2/invoices/${invoiceId}`).reply(503, { message: "Service Unavailable" });
+
+    expect(await (await pressPay(token)).text()).toContain("No disponible");
+  });
+
+  it("cancels the PENDING payment and shows nothing pending when Holded no longer has the invoice", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    mockGetPayment(paymentId, { status: "PENDING", amount: 12100 });
+    const { status, body } = readFixture("invoice-not-found.json");
+    holded(holdedKey).get(`/api/v2/invoices/${invoiceId}`).reply(status, body);
+    const cancel = mockCancel(paymentId);
+
+    const response = await pressPay(token);
+
+    expect(await response.text()).toContain("Nada pendiente");
+    expect(cancel.isDone()).toBe(true);
+  });
+
+  it("creates one payment for two parallel presses", async () => {
+    const { token } = await seedPayLink();
+    // The slow read keeps the first press inside the lock while the second arrives.
+    const { body } = readFixture("invoice-approved-fr.json");
+    holded(holdedKey).get(`/api/v2/invoices/${invoiceId}`).delay(500).reply(200, { ...body, language: "es" });
+    mockContact();
+    const created = mockCreate();
+
+    const responses = await Promise.all([pressPay(token), pressPay(token)]);
+
+    expect(responses.map(({ status }) => status).sort()).toEqual([200, 303]);
+    expect(created).toHaveLength(1);
+  });
+
+  it("books a SUCCEEDED, unbooked payment once, then thanks the buyer", async () => {
+    const { connectionId, moneiAccountId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    mockPayment(buildPayment(moneiAccountId));
+    mockInvoice();
+    const posts = mockBookingPost();
+
+    const response = await pressPay(token);
+
+    expect(await response.text()).toContain("Gracias");
+    expect(posts).toHaveLength(1);
+    expect((await bookings.get(connectionId, paymentId))?.state).toBe("booked");
+  });
+
+  it("thanks the buyer with no Holded call for a SUCCEEDED payment whose booking failed", async () => {
+    const { connectionId, moneiAccountId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    await bookings.markToBook(connectionId, paymentId, { invoiceId, amount: 12100, method: "card", paidAt: now });
+    await bookings.markFailed(connectionId, paymentId, 403);
+    mockPayment(buildPayment(moneiAccountId));
+    const holdedCalls = recordOtherHoldedCalls();
+
+    expect(await (await pressPay(token)).text()).toContain("Gracias");
+    expect(holdedCalls).toEqual([]);
+  });
+
+  it("shows an invalid link and creates nothing on a disconnected connection", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await connections.disconnect(connectionId);
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain("Enlace no válido");
+  });
+});
+
+describe("return=1", () => {
+  it("books a SUCCEEDED, unbooked payment once and thanks the buyer", async () => {
+    const { connectionId, moneiAccountId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    mockPayment(buildPayment(moneiAccountId));
+    mockInvoice();
+    const posts = mockBookingPost();
+
+    const response = await openPage(token, { query: "?return=1" });
+
+    expect(await response.text()).toContain("Gracias");
+    expect(posts).toHaveLength(1);
+  });
+
+  it("thanks the buyer with no Holded call when the booking failed", async () => {
+    const { connectionId, moneiAccountId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    await bookings.markToBook(connectionId, paymentId, { invoiceId, amount: 12100, method: "card", paidAt: now });
+    await bookings.markFailed(connectionId, paymentId, 403);
+    mockPayment(buildPayment(moneiAccountId));
+    const holdedCalls = recordOtherHoldedCalls();
+
+    expect(await (await openPage(token, { query: "?return=1" })).text()).toContain("Gracias");
+    expect(holdedCalls).toEqual([]);
+  });
+
+  it("shows payment in progress with no Holded call for PENDING_PROCESSING", async () => {
+    const { connectionId, moneiAccountId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    mockPayment(buildPayment(moneiAccountId, { status: "PENDING_PROCESSING" }));
+    const holdedCalls = recordOtherHoldedCalls();
+
+    expect(await (await openPage(token, { query: "?return=1" })).text()).toContain("Pago en curso");
+    expect(holdedCalls).toEqual([]);
+  });
+
+  it("thanks the buyer on a disconnected connection", async () => {
+    const { connectionId, moneiAccountId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    await bookings.markToBook(connectionId, paymentId, { invoiceId, amount: 12100, method: "card", paidAt: now });
+    await bookings.markBooked(connectionId, paymentId);
+    await connections.disconnect(connectionId);
+    mockPayment(buildPayment(moneiAccountId));
+
+    expect(await (await openPage(token, { query: "?return=1" })).text()).toContain("Gracias");
+  });
+});

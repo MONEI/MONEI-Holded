@@ -7,15 +7,13 @@ import { HoldedError } from "../holded/schemas.ts";
 import { log } from "../log.ts";
 import { createMoneiClient } from "../monei/client.ts";
 import { MoneiAuthError } from "../monei/errors.ts";
+import { isPaidStatus } from "../pay/decide.ts";
 import { toMadridDate } from "./madridDate.ts";
 
 // About 3 days of retries for a Holded outage; a month 429 or a Holded 401 spends none.
 const RETRY_BASE_MS = 15 * 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 const MAX_ATTEMPTS = 20;
-
-// No AUTH flow, so AUTHORIZED never occurs. A refund keeps the sale; REFUNDED before booking is skipped.
-const paidStatuses = new Set<string>(["SUCCEEDED", "PAID_OUT", "PARTIALLY_REFUNDED"]);
 
 type Booking = NonNullable<Awaited<ReturnType<AppContext["bookings"]["get"]>>>;
 
@@ -25,7 +23,7 @@ type Booking = NonNullable<Awaited<ReturnType<AppContext["bookings"]["get"]>>>;
  * payout or refund time, so the creation time is used.
  */
 export function readBookingFields(payment: Payment): BookingFields | undefined {
-  if (!paidStatuses.has(payment.status) || !payment.orderId) return undefined;
+  if (!isPaidStatus(payment.status) || !payment.orderId) return undefined;
   const paidAtSeconds =
     (payment.status === "SUCCEEDED" ? payment.updatedAt : undefined) ??
     payment.createdAt ??

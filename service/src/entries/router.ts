@@ -11,6 +11,7 @@ import { retryBooking } from "../handlers/bookings.ts";
 import { type AppContext, createAppContext } from "../handlers/context.ts";
 import { receiveHoldedWebhook } from "../handlers/holdedWebhook.ts";
 import { receiveMoneiCallback } from "../handlers/moneiCallback.ts";
+import { payInvoice, showPayPage } from "../handlers/pay.ts";
 import { requireSession, signIn, signOut } from "../handlers/session.ts";
 import { readTreasuries } from "../handlers/treasuries.ts";
 import { fail } from "../http/respond.ts";
@@ -43,6 +44,8 @@ const routes: [pattern: string, methods: Partial<Record<string, Route>>][] = [
   // Trusts only the payment fetched with the connection's key.
   ["/api/callbacks/monei/:connectionId", { POST: allowAnyOrigin(receiveMoneiCallback) }],
   ["/api/bookings/:paymentId/retry", { POST: requireSameOrigin(requireSession(retryBooking)) }],
+  // A plain HTML form POST from the buyer's browser; the signed token is the authority.
+  ["/api/pay/:token", { GET: allowAnyOrigin(showPayPage), POST: allowAnyOrigin(payInvoice) }],
 ];
 
 function matchRoute(path: string) {

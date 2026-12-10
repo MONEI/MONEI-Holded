@@ -9,6 +9,7 @@ import { Deadline } from "../deadline.ts";
 import type { Env } from "../env.ts";
 import { createHoldedClient } from "../holded/client.ts";
 import { buildMoneiUserAgent } from "../monei/userAgent.ts";
+import { createPayLinks } from "../payLink.ts";
 import { createSessions } from "../session.ts";
 
 export function createAppContext(env: Env, table: AppTable) {
@@ -23,6 +24,7 @@ export function createAppContext(env: Env, table: AppTable) {
     payments: createPayments(table),
     bookings: createBookings(table),
     sessions: createSessions(secrets),
+    payLinks: createPayLinks(secrets),
     openHolded: (apiKey: string, deadline: Deadline) =>
       createHoldedClient({ apiKey, baseUrl: env.HOLDED_API_URL, userAgent, deadline }),
   };
