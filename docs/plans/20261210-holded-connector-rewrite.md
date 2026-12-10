@@ -238,8 +238,8 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 **Files:**
 - Modify: `src/models/ApiKeyModel.ts`, `src/graphql/appSync/schema.graphql`, `src/graphql/appSync/api.ts`
 
-- [ ] add `'holded'` to `API_KEY_INTEGRATIONS` and the lowercase value `holded` to the AppSync `ApiKeyIntegration` enum, following https://github.com/MONEI/common/pull/2763; no change in `src/authorization/catalogue.ts` and no new test row (the `.each` over `API_KEY_INTEGRATIONS` in `src/internals/apiKey.test.ts:95` covers the default scopes)
-- [ ] run the common tests; they must pass; open the PR (branch `feat/holded-connect-client`)
+- [x] add `'holded'` to `API_KEY_INTEGRATIONS` and the lowercase value `holded` to the AppSync `ApiKeyIntegration` enum, following https://github.com/MONEI/common/pull/2763; no change in `src/authorization/catalogue.ts` and no new test row (the `.each` over `API_KEY_INTEGRATIONS` in `src/internals/apiKey.test.ts:95` covers the default scopes)
+- [x] run the common tests; they must pass; open the PR (branch `feat/holded-connect-client`): https://github.com/MONEI/common/pull/2835
 
 ### Task 3: Allow `holded` in appsync-service, the Connect broker and account-service
 
