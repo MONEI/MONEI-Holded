@@ -1,0 +1,49 @@
+import { createServer } from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { Env } from "../env.ts";
+import { logUnhandledRequest } from "../log.ts";
+import type { Router } from "./router.ts";
+
+export function createNodeServer({ env, router }: { env: Env; router: Router }) {
+  const origin = new URL(env.PUBLIC_BASE_URL).origin;
+
+  return createServer(async (incoming, outgoing) => {
+    try {
+      const method = incoming.method;
+      const headers = new Headers();
+      for (const [name, values] of Object.entries(incoming.headersDistinct)) {
+        for (const value of values ?? []) {
+          headers.append(name, value);
+        }
+      }
+
+      const options: RequestInit = { method, headers };
+      if (method !== "GET" && method !== "HEAD") {
+        options.body = Readable.toWeb(incoming);
+        options.duplex = "half";
+      }
+
+      const response = await router(new Request(`${origin}${incoming.url}`, options));
+      const responseHeaders = Object.fromEntries(response.headers);
+      const cookies = response.headers.getSetCookie();
+      if (cookies.length) {
+        outgoing.setHeader("set-cookie", cookies);
+        delete responseHeaders["set-cookie"];
+      }
+      outgoing.writeHead(response.status, responseHeaders);
+      if (response.body) {
+        await pipeline(Readable.fromWeb(response.body), outgoing);
+      } else {
+        outgoing.end();
+      }
+    } catch (error) {
+      logUnhandledRequest(incoming.url, error);
+      if (outgoing.headersSent) {
+        outgoing.destroy();
+      } else {
+        outgoing.writeHead(500).end("Internal server error");
+      }
+    }
+  });
+}

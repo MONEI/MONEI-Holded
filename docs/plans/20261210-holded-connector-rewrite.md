@@ -274,13 +274,13 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.nvmrc`, `tsconfig.base.json`, `vite.config.ts`, `service/package.json`, `service/tsconfig.json`, `service/src/{env,log,deadline}.ts`, `service/src/entries/{http,router}.ts`, `scripts/init-env.mjs`, `.env.example`, `Dockerfile`, `compose.yaml`, `Makefile`, `.github/workflows/ci.yaml`, `.github/CODEOWNERS`, `.gitignore`, `.dockerignore`
 - Create: `service/test/unit/env.test.ts`
 
-- [ ] delete the draft files; keep `LICENSE` (MIT)
-- [ ] copy the saleor tooling (pnpm 12, Node 26, TypeScript 7, vite-plus lint, vitest 5, zod, dynamodb-toolbox, nock) with name `holded-monei`, version `1.0.0`; drop every Saleor and storefront part. The root `typecheck` script covers `service` only; Tasks 14 and 17 add `service/ui` and `e2e`
-- [ ] `env.ts` (zod): `STAGE`, `PUBLIC_BASE_URL`, `MONEI_CONNECT_URL` (default the public broker), `AWS_REGION`, `DYNAMODB_ENDPOINT?`, `ENCRYPTION_KEY` (only with `STAGE=local`), `PORT`, `HOLDED_API_URL` (default `https://api.holded.com`, overridable only with `STAGE=local`)
-- [ ] `entries/http.ts`: `createNodeServer({env, router})` with no table or UI dependency yet (saleor's imports both; Tasks 6 and 16 add them), and a router that answers 404
-- [ ] `compose.yaml`, `Makefile` (`install`, `dev`, `lint`, `typecheck`, `test` with DynamoDB Local) and `ci.yaml` (lint, typecheck, unit + integration with a DynamoDB Local service, actions pinned by SHA, and a `workflow_call` trigger that declares the e2e secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_API_KEY`), as in saleor
-- [ ] write `env.test.ts`: `STAGE=local` without `ENCRYPTION_KEY` is refused; `HOLDED_API_URL` is refused outside `local`; a valid prod env parses
-- [ ] run `make install lint typecheck test`; they must pass
+- [x] delete the draft files; keep `LICENSE` (MIT)
+- [x] copy the saleor tooling (pnpm 12, Node 26, TypeScript 7, vite-plus lint, vitest 5, zod, dynamodb-toolbox, nock) with name `holded-monei`, version `1.0.0`; drop every Saleor and storefront part (the dependencies of Tasks 6, 8 and 16 are already in `service/package.json`, because those tasks list no `package.json`). The root `typecheck` script covers `service` only; Tasks 14 and 17 add `service/ui` and `e2e`
+- [x] `env.ts` (zod): `STAGE`, `PUBLIC_BASE_URL`, `MONEI_CONNECT_URL` (default the public broker), `AWS_REGION`, `DYNAMODB_ENDPOINT?`, `ENCRYPTION_KEY` (only with `STAGE=local`), `PORT`, `HOLDED_API_URL` (default `https://api.holded.com`, overridable only with `STAGE=local`)
+- [x] `entries/http.ts`: `createNodeServer({env, router})` with no table or UI dependency yet (saleor's imports both; Tasks 6 and 16 add them), and a router that answers 404
+- [x] `compose.yaml`, `Makefile` (`install`, `dev`, `lint`, `typecheck`, `test` with DynamoDB Local) and `ci.yaml` (lint, typecheck, unit + integration with a DynamoDB Local service, actions pinned by SHA, and a `workflow_call` trigger that declares the e2e secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_API_KEY`), as in saleor
+- [x] write `env.test.ts`: `STAGE=local` without `ENCRYPTION_KEY` is refused; `HOLDED_API_URL` is refused outside `local`; a valid prod env parses
+- [x] run `make install lint typecheck test`; they must pass (`make dev` not run: `entries/node.ts` comes in Task 16)
 
 ### Task 6: Secrets, storage and locks
 
@@ -328,6 +328,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/test/unit/userAgent.test.ts`, `service/test/integration/moneiClient.test.ts`
 
 - [ ] adapt the saleor `monei/` files: `buildMoneiUserAgent()` returns `MONEI/Holded/<version> (Node v<x>)`; keep the deadline and the error sanitizer; no callback signature code
+- [ ] ➕ route `log.ts` errors through `sanitizeError` (Task 5 logs only an allowlisted error name)
 - [ ] expose `createPayment`, `getPayment`, `cancelPayment` (returns `{canceled: true}` or `{refused: status}` for a 4xx), `getAllowed`; a 401 or 403 is a typed `MoneiAuthError`; `credentials.ts` accepts only `pk_test_` and `pk_live_` keys
 - [ ] write a unit test: the User-Agent for version `1.0.0` on Node `26.1.0` is `MONEI/Holded/1.0.0 (Node v26.1.0)`
 - [ ] write `nock` integration tests: the User-Agent header reaches MONEI; a 400 keeps its status and message in the sanitized error; a cancel 400 returns `{refused: 400}`; a 401 gives `MoneiAuthError`
@@ -340,6 +341,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/test/integration/holdedClient.test.ts`
 
 - [ ] `createHoldedClient({apiKey, baseUrl, userAgent})` with `getInvoice` (with `payments_detail`), `getContact`, `createInvoicePayment` (ignore its `{status}` body), `listWebhooks` (all pages), `getWebhook`, `createWebhook`, `enableWebhook`, `deleteWebhook`, `listTreasuries`. Every request sends Bearer auth, `X-Number-Format: dot`, `X-Decimals: 2`, the User-Agent and a 12 s timeout capped by the request deadline
+- [ ] ➕ `deadline.ts` (copied from saleor in Task 5) caps every call at 8 s: give `createSignal` a per-call cap, so Holded calls get 12 s and MONEI calls keep 8 s
 - [ ] `schemas.ts`: zod schemas for the fields we read, built from the Task 1 fixtures. `HoldedError {status, kind, retryAt?}`: `monthLimit` (429 `month`; `retryAt` from `X-RateLimit-Reset`), `retryable` (every other 429, 5xx, timeout), `unauthorized` (401), `refused` (every other 4xx). A 403 keeps the scope from `detail` (`Insufficient permissions: <scope> required.`, Task 1). ⚠️ No real reply exists for `GET /webhooks`, `GET /webhooks/{id}`, `GET /contacts/{id}`, a non-empty treasury list or a 429 (Task 1 keys had no read level there): use the spec example, saved as a fixture whose name ends in `.spec.json`, and replace it when a key with Full exists
 - [ ] write `nock` integration tests:
   - `getInvoice` sends the number headers and the User-Agent, and parses `invoice-partial.json` to minor units, `language` and `payments_detail`

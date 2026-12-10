@@ -1,0 +1,23 @@
+{
+  "name": "@monei/holded-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1169.0",
+    "@aws-sdk/client-ssm": "^3.1179.0",
+    "@aws-sdk/lib-dynamodb": "^3.1169.0",
+    "@monei-js/node-sdk": "3.8.0",
+    "dynamodb-toolbox": "2.11.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.164",
+    "axios": "1.21.1",
+    "esbuild": "0.28.2",
+    "nock": "^15.0.7",
+    "serverless": "npm:osls@4.9.0",
+    "serverless-esbuild": "1.57.4",
+    "serverless-iam-roles-per-function": "3.2.0"
+  }
+}

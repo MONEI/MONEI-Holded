@@ -1,0 +1,8 @@
+packages:
+  - service
+  - e2e
+
+allowBuilds:
+  '@parcel/watcher': false
+  es5-ext: false
+  esbuild: true
