@@ -1,6 +1,6 @@
 # Holded API v2 findings (spike, 2026-12-10)
 
-Holded trial account, number format comma, API v2 at `https://api.holded.com`. Two keys: "full" (Write on invoices, invoicing settings, contacts, payments, webhooks; Read on banks and usage) and "narrow" (the same, with Read on invoices). The spike used 53 Holded calls; Holded counted 48 (403s do not count). Since 2026-12-10 18:59 UTC the "full" key (`HOLDED_E2E_API_KEY`) has Full on invoices, invoicing settings, contacts, payments and webhooks, and Read on banks and usage; Task 9 captured the webhook and contact replies with it (12 calls, below). Fixtures: `service/test/fixtures/holded/` (API responses as `{status, body}`; webhook deliveries as `{headers, body}`, with `body` the raw bytes as a string).
+Holded trial account, number format comma, API v2 at `https://api.holded.com`. Two keys: "full" (Write on invoices, invoicing settings, contacts, payments, webhooks; Read on banks and usage) and "narrow" (the same, with Read on invoices). The spike used 53 Holded calls; Holded counted 48 (403s do not count). Since 2026-12-10 18:59 UTC the "full" key (`HOLDED_E2E_API_KEY`) has Full on invoices, invoicing settings, contacts, payments and webhooks, and Read on banks and usage; Task 9 captured the webhook and contact replies with it (14 calls, below). Fixtures: `service/test/fixtures/holded/` (API responses as `{status, body}`; webhook deliveries as `{headers, body}`, with `body` the raw bytes as a string).
 
 ## Keys and scopes
 
@@ -36,7 +36,7 @@ Holded trial account, number format comma, API v2 at `https://api.holded.com`. T
 
 | Question | Answer |
 | --- | --- |
-| `GET /webhooks/events` | Not run: needs `developers:webhooks.read`, which neither key has. `invoice.{create,update,delete,approve}` and `payment.{create,update,delete}` were accepted at create. |
+| `GET /webhooks/events` | Not run (the spike keys had no `developers:webhooks.read`; Task 9 did not need it). `invoice.{create,update,delete,approve}` and `payment.{create,update,delete}` were accepted at create. |
 | Create | 201 `{id, url, events, version: "v1", enabled: true, created_at, updated_at, secret, disable: null}`. The secret is `whsec_` + 64 characters (`webhook-create.json`, secret replaced). |
 | A second webhook for an event that is taken | 409, plain JSON `{"message": "Account \"<holdedAccountId>\" already has a webhook subscribed to event \"invoice.create\""}` (`webhook-conflict.json`). The message names one event, so the rule is probably one webhook per **event** per Holded account; a second webhook for other events only was not tried. The narrow key got this 409 for the full key's webhook. |
 | Do keys share webhooks? | Yes for writes: a webhook created with the full key was deleted with the narrow key (proven: the full key could then create a webhook for the same event, 201). List and `GET /webhooks/{id}` visibility per key: not run (no second key with a read scope). |
@@ -78,7 +78,7 @@ Holded trial account, number format comma, API v2 at `https://api.holded.com`. T
 
 Two approved invoices, `SPK-2026-001` (1234.56) and `SPK-2026-002` (121.00), with no payments, whose contact and series are deleted. No webhook should be left: the deletes of W1 (both keys), W3 and W4 (narrow key) and W6 were proven by a later create for the same events (201); the last deletes, of W5 and W7, answered 204, and Task 9 found an empty webhook list, so none is left.
 
-## Task 9 captures (2026-12-10, Full key, 12 calls)
+## Task 9 captures (2026-12-10, Full key, 14 calls)
 
 | Question | Answer |
 | --- | --- |
@@ -88,6 +88,7 @@ Two approved invoices, `SPK-2026-001` (1234.56) and `SPK-2026-002` (121.00), wit
 | `GET /webhooks/{id}` | The create body again, **with the secret** and `disable: null` (`webhook-get.json`, secret replaced). A disabled webhook was not seen; its `disable {at, reason, by}` shape comes from the spec. |
 | `GET /webhooks/{id}` after a delete | 404 `application/problem+json`, `detail: "Webhook with ID <id> not found"` (`webhook-not-found.json`). |
 | `GET /contacts/{id}` | `name`, `email` (and every spec field; `defaults.language`) (`contact.json`). The contact was deleted (204). |
+| A wrong Bearer key | 401 `application/problem+json`, `detail: "Invalid API token format."`, both for a random string and for a fake key in the real key's shape (`error-invalid-key.json`). A revoked real key was not tried (revocation is UI only). Holded made 14 calls in Task 9 in all. |
 | 429 headers | Not provoked. The Holded rate-limit page (https://www.holded.com/developers/rate-limiting) gives `Retry-After` (seconds), `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (Unix timestamp, seconds) and `X-RateLimit-Window` (`minute` or `month`), and the body `type: https://api.holded.com/problems/rate-limit` (`rate-limit-minute.spec.json` is that example; `rate-limit-month.spec.json` is built from it). |
 
 ## Fixtures not captured

@@ -2,11 +2,11 @@ import type { z } from "zod";
 import { Deadline } from "../deadline.ts";
 import { formatHoldedAmount } from "../money.ts";
 import {
+  buildPageSchema,
   contactSchema,
   createdWebhookSchema,
   HoldedError,
   invoiceSchema,
-  pageSchema,
   toHoldedError,
   treasurySchema,
   webhookSchema,
@@ -58,7 +58,7 @@ export function createHoldedClient({
   }
 
   async function listAll<T extends z.ZodType>(path: string, item: T): Promise<z.output<T>[]> {
-    const page = pageSchema(item);
+    const page = buildPageSchema(item);
     const items: z.output<T>[] = [];
     const seen = new Set<string>();
     let cursor: string | null = null;
@@ -77,13 +77,11 @@ export function createHoldedClient({
     return items;
   }
 
-  const id = (value: string) => encodeURIComponent(value);
-
   return {
     getInvoice: async (invoiceId: string) =>
-      invoiceSchema.parse(await request("GET", `/invoices/${id(invoiceId)}`)),
+      invoiceSchema.parse(await request("GET", `/invoices/${encodeURIComponent(invoiceId)}`)),
     getContact: async (contactId: string) =>
-      contactSchema.parse(await request("GET", `/contacts/${id(contactId)}`)),
+      contactSchema.parse(await request("GET", `/contacts/${encodeURIComponent(contactId)}`)),
     // The 201 body is the invoice status before this payment, which no caller needs.
     async createInvoicePayment(invoiceId: string, payment: {
       amount: number;
@@ -91,7 +89,7 @@ export function createHoldedClient({
       description: string;
       treasuryId?: string;
     }) {
-      await request("POST", `/invoices/${id(invoiceId)}/payments`, {
+      await request("POST", `/invoices/${encodeURIComponent(invoiceId)}/payments`, {
         amount: formatHoldedAmount(payment.amount),
         currency: "EUR",
         date: payment.date,
@@ -101,14 +99,14 @@ export function createHoldedClient({
     },
     listWebhooks: () => listAll("/webhooks", webhookSchema),
     getWebhook: async (webhookId: string) =>
-      webhookSchema.parse(await request("GET", `/webhooks/${id(webhookId)}`)),
+      webhookSchema.parse(await request("GET", `/webhooks/${encodeURIComponent(webhookId)}`)),
     createWebhook: async (url: string) =>
       createdWebhookSchema.parse(await request("POST", "/webhooks", { url, events: WEBHOOK_EVENTS })),
     async enableWebhook(webhookId: string) {
-      await request("POST", `/webhooks/${id(webhookId)}/enable`);
+      await request("POST", `/webhooks/${encodeURIComponent(webhookId)}/enable`);
     },
     async deleteWebhook(webhookId: string) {
-      await request("DELETE", `/webhooks/${id(webhookId)}`);
+      await request("DELETE", `/webhooks/${encodeURIComponent(webhookId)}`);
     },
     listTreasuries: () => listAll("/treasury/accounts", treasurySchema),
   };

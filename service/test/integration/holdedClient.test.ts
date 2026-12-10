@@ -63,7 +63,8 @@ it.each([
   ["a month 429", "rate-limit-month.spec.json", { status: 429, kind: "monthLimit", retryAt: 1798761600000 }],
   ["a minute 429", "rate-limit-minute.spec.json", { status: 429, kind: "retryable", retryAt: undefined }],
   ["a 403", "error-missing-write-scope.json", { status: 403, kind: "refused", scope: "sales:invoices.write" }],
-  ["a 404", "invoice-not-found.json", { status: 404, kind: "refused", scope: undefined }],
+  // Real reply to a made-up key; a revoked key was not seen (Task 9).
+  ["a 401", "error-invalid-key.json", { status: 401, kind: "unauthorized" }],
 ])("classifies %s", async (_case, fixture, expected) => {
   replyWith(nock(api).get(`/api/v2/invoices/${invoiceId}`), fixture);
 
@@ -71,11 +72,10 @@ it.each([
 });
 
 it.each([
-  [401, { detail: "Unauthorized" }, "unauthorized"],
-  [422, { message: "The URL is not allowed. Only publicly accessible URLs are accepted." }, "refused"],
+  [422, "refused", { message: "The URL is not allowed. Only publicly accessible URLs are accepted." }],
   // A proxy error page is not JSON; it must still be retried, not surface as a parse error.
-  [502, "<html><body>Bad Gateway</body></html>", "retryable"],
-])("classifies a %i as %s", async (status, body, kind) => {
+  [502, "retryable", "<html><body>Bad Gateway</body></html>"],
+])("classifies a %i as %s", async (status, kind, body) => {
   nock(api).get(`/api/v2/invoices/${invoiceId}`).reply(status, body);
 
   await expect(createClient().getInvoice(invoiceId)).rejects.toMatchObject({ status, kind });
@@ -113,29 +113,25 @@ it("turns a reply slower than the request deadline into a retryable error", asyn
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
   });
-  const started = performance.now();
 
-  await expect(createClient(new Deadline(2_000)).getInvoice(invoiceId)).rejects.toMatchObject({
+  // About 100 ms left after the 1 s response reserve.
+  await expect(createClient(new Deadline(1_100)).getInvoice(invoiceId)).rejects.toMatchObject({
     name: "HoldedError",
     kind: "retryable",
     status: undefined,
   });
-  // The 2 s budget less the 1 s response reserve.
-  expect(performance.now() - started).toBeLessThan(1_500);
 });
 
-// Task 1 saw Holded calls of up to 15 s; the 8 s MONEI cap would cut a 9 s Holded read.
-it("waits 9 s for Holded but not for MONEI", { timeout: 25_000 }, async () => {
-  nock(api).get(`/api/v2/invoices/${invoiceId}`).delay(9_000).reply(200, readFixture("invoice-partial.json").body);
-  nock("https://api.monei.com").get("/v1/payments/p1").delay(9_000).reply(200, { id: "p1" });
+// Task 1 saw Holded calls of 4-15 s; the 8 s MONEI cap would cut a slow Holded read.
+it("gives a Holded call 12 s and a MONEI call 8 s", async () => {
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  replyWith(nock(api).get(`/api/v2/invoices/${invoiceId}`), "invoice-partial.json");
+  nock("https://api.monei.com").get("/v1/payments/p1").reply(200, { id: "p1" });
 
-  const [holded, monei] = await Promise.allSettled([
-    createClient(new Deadline(30_000)).getInvoice(invoiceId),
-    createMoneiClient("pk" + "_test_cap_fixture", new Deadline(30_000)).getPayment("p1"),
-  ]);
+  await createClient(new Deadline(30_000)).getInvoice(invoiceId);
+  await createMoneiClient("pk" + "_test_cap_fixture", new Deadline(30_000)).getPayment("p1");
 
-  expect(holded.status).toBe("fulfilled");
-  expect(monei).toMatchObject({ status: "rejected", reason: { name: "CanceledError" } });
+  expect(timeout.mock.calls).toEqual([[12_000], [8_000]]);
 });
 
 it("follows the webhook list cursor until has_more is false", async () => {

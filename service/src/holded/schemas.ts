@@ -132,7 +132,7 @@ export const treasurySchema = z
   .object({ id: z.string(), name: z.string() })
   .transform(({ id, name }) => ({ id, name }));
 
-export function pageSchema<T extends z.ZodType>(item: T) {
+export function buildPageSchema<T extends z.ZodType>(item: T) {
   return z.object({ items: z.array(item), cursor: z.string().nullable(), has_more: z.boolean() });
 }
 
