@@ -327,7 +327,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 
 **Files:**
 - Create: `service/src/monei/{client,userAgent,errors,credentials}.ts`
-- Create: `service/test/unit/{userAgent,errors}.test.ts`, `service/test/integration/moneiClient.test.ts`
+- Create: `service/test/unit/{userAgent,errors,credentials}.test.ts`, `service/test/integration/moneiClient.test.ts`
 - Modify: `service/src/log.ts`
 
 - [x] adapt the saleor `monei/` files: `buildMoneiUserAgent()` returns `MONEI/Holded/<version> (Node v<x>)`; keep the deadline and the error sanitizer; no callback signature code
@@ -353,6 +353,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
   - `listWebhooks` follows `cursor` until `has_more` is false
   - `createInvoicePayment` sends `amount: "121.00"`, `currency: "EUR"` and the description; with no treasury it leaves `treasury_id` out
 - [ ] run tests; they must pass
+- ➕ (Task 8) `log.ts` logs every error through `monei/errors.ts` `sanitizeError`, which knows only MONEI errors: add a `HoldedError` branch (`status`, `kind`, `retryAt`; never the body or headers), else a Holded failure logs as `{"name":"Error"}`
 
 ### Task 10: Manual connect, session and connection API
 
