@@ -5,18 +5,23 @@ import { verifyMoneiKey } from "../monei/credentials.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
 
 export type Connection = NonNullable<Awaited<ReturnType<AppContext["connections"]["get"]>>>;
-type SessionHandler = (request: Request, ctx: AppContext, connection: Connection) => Promise<Response>;
+type SessionHandler = (
+  request: Request,
+  ctx: AppContext,
+  connection: Connection,
+  param: string,
+) => Promise<Response>;
 
 export const apiKey = z.string().trim().min(1).max(512);
 const signInInput = z.union([z.strictObject({ holdedKey: apiKey }), z.strictObject({ moneiKey: apiKey })]);
 
 /** Runs `handler` for the session's connection; a missing session or a disconnected connection gets 401. */
 export function requireSession(handler: SessionHandler) {
-  return async (request: Request, ctx: AppContext) => {
+  return async (request: Request, ctx: AppContext, param: string) => {
     const connectionId = await ctx.sessions.readSessionCookie(request.headers.get("cookie"));
     const connection = connectionId ? await ctx.connections.get(connectionId) : undefined;
     if (!connection || connection.disconnectedAt !== undefined) return fail(401, "Sign in again.");
-    return handler(request, ctx, connection);
+    return handler(request, ctx, connection, param);
   };
 }
 

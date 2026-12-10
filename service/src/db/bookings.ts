@@ -19,7 +19,7 @@ import { getConnectionPartition } from "./connections.ts";
 import type { AppTable } from "./table.ts";
 
 // Longer than the Holded request deadline plus the time a payment takes to show on the invoice.
-const QUIET_PERIOD_MS = 2 * 60_000;
+export const QUIET_PERIOD_MS = 2 * 60_000;
 const bookingPrefix = "BOOK#";
 const bookingStates = ["toBook", "booked", "failed", "skipped"] as const;
 export type BookingState = (typeof bookingStates)[number];

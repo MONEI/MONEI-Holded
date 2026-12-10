@@ -10,6 +10,7 @@ it.each([
   ["DELETE", "/api/connection"],
   ["POST", "/api/connection/webhook"],
   ["GET", "/api/treasuries"],
+  ["POST", "/api/bookings/a1b2c3d4e5f60718293a4b5c6d7e8f9012345678/retry"],
 ])("answers 401 to %s %s without a session", async (method, path) => {
   const response = await call(method, path, { body: method === "PUT" ? { treasuryId: "507f1f77bcf86cd799439011" } : undefined });
 

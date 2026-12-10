@@ -409,12 +409,13 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/src/booking/{book,madridDate}.ts`, `service/src/handlers/{moneiCallback,bookings}.ts`
 - Modify: `service/src/entries/router.ts`
 - Create: `service/test/unit/madridDate.test.ts`, `service/test/integration/{callback,booking}.test.ts`
+- ➕ Modify: `service/src/handlers/{context,session}.ts` (`payments` and `bookings` in `AppContext`; `requireSession` passes `param` on), `service/src/db/bookings.ts` (exports `QUIET_PERIOD_MS`), `service/test/integration/{auth,write-guard}.test.ts`; ➕ Create: `service/test/integration/paidInvoice.ts` (seeded paid invoice, payment and nock helpers, frozen `Date`)
 
 - ➕ `bookings.markPosted` claims only a `toBook` row: `bookPayment` on a missing row calls `markToBook` first. `paidAt` is stored in epoch ms (Task 6): write MONEI's Unix seconds × 1000 and pass `paidAt / 1000` to `toMadridDate`. Locks are `locks.take(connectionId, invoiceId)`.
-- [ ] `madridDate.ts` `toMadridDate(unixSeconds)`; `book.ts` `bookPayment` (caller holds the lock), as in the Solution Overview: find an earlier POST by the invoice's `payments_detail` ids against `knownPaymentIds` (Task 1: no searchable description)
-- [ ] `POST /api/callbacks/monei/{connectionId}` and `POST /api/bookings/{paymentId}/retry` (session), as in the Solution Overview
-- [ ] write unit tests: `toMadridDate(1796945400)` (2026-12-10T23:30:00Z) is `2026-12-11`; `toMadridDate(1783722600)` (2026-07-10T22:30:00Z) is `2026-07-11`
-- [ ] write `nock` integration tests:
+- [x] `madridDate.ts` `toMadridDate(unixSeconds)`; `book.ts` `bookPayment` (caller holds the lock), as in the Solution Overview: find an earlier POST by the invoice's `payments_detail` ids against `knownPaymentIds` (Task 1: no searchable description)
+- [x] `POST /api/callbacks/monei/{connectionId}` and `POST /api/bookings/{paymentId}/retry` (session), as in the Solution Overview
+- [x] write unit tests: `toMadridDate(1796945400)` (2026-12-10T23:30:00Z) is `2026-12-11`; `toMadridDate(1783722600)` (2026-07-10T22:30:00Z) is `2026-07-11`
+- [x] write `nock` integration tests:
   - the booking POST has the connection's `treasury_id` and the Madrid date of `paidAt`: for a SUCCEEDED payment whose `createdAt` and `updatedAt` fall on different days, the `updatedAt` day; for a payment first seen as PAID_OUT, the `createdAt` day
   - the same callback twice gives one Holded POST
   - a replayed callback for a payment whose booking is `failed` leaves it `failed` and makes no Holded call
@@ -435,8 +436,9 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
   - `bookPayment` on a `failed` row makes no Holded call
   - a `toBook` row (left by a Holded 429) whose payment is then refunded becomes `skipped` with no Holded POST
   - a callback for a disconnected connection is still booked
-- [ ] add the retry route to `auth.test.ts` and `write-guard.test.ts`
-- [ ] run tests; they must pass
+- [x] add the retry route to `auth.test.ts` and `write-guard.test.ts`
+- [x] run tests; they must pass
+- ➕ Interface (Task 12): `bookPayment(ctx, {connection, paymentId, fields?, deadline})` (`booking/book.ts`; caller holds `locks.take(connectionId, invoiceId)`) creates a missing row from `fields` (`markToBook`), then runs only on a `toBook` row whose `nextAttemptAt` is due: the due rule lives here, so callers (callback, Task 13 `book`, Task 14 sweep) just call it. It returns nothing; a Holded or MONEI failure stays in the row (only a failed row write throws). Errors that are not a Holded answer (a 2xx that fails the schema, the MONEI read in step 3) follow the `retryable` backoff and end in `failed`. A booked row (POST or found earlier POST) sets `health.holdedKey: ok` through `setHealth` with the key ciphertext the booking used. `readBookingFields(payment)` → `BookingFields` or `undefined` (not a paid status, or no `orderId`); `paidAt` falls back to `createdAt`, then now; `method` = `paymentMethod.method` or `""` (the description then has no ` · <method>`). Callback answers: 204 unknown connection, fetch 404, mismatch (id, account, mode, `orderId` without an invoice row) or unpaid status; 401 bad body or no `PAY#` row; 502 any other fetch failure (critical for a MONEI 401/403 on an active connection, else warning); 500 (thrown, entry logs critical) for a failed marker write; 200 after the marker. `POST /api/bookings/:paymentId/retry` answers 204, or 409 for a row that is not `failed`; it serves only the session's own connection.
 
 ### Task 13: Pay decision, pay page and pay route
 
@@ -448,6 +450,8 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - ➕ Task 7: `createPayLinks(secrets)` returns `createPayToken` and `readPayToken`; `pickPageLanguage` returns the `PageLanguage` type.
 - ➕ (Task 11) `invoice.update` and `invoice.delete` drop the invoice row's `holded` cache (`invoices.dropHoldedRead`), and the webhook re-read refreshes it (`setHoldedRead`): without that, a POST within 5 minutes of an amount change would create a payment at the old amount. `handlers/holdedWebhook.ts` has a local `isPayableAt(invoice, amount)` (not draft, not `cancelled`/`completed`, EUR, pending = amount); move it into `pay/decide.ts` and share it so the two rules cannot drift. The pay route registers `/api/pay/:token` in the router list (Task 11 interface).
 - ⚠️ (Task 11) an `invoice.update` that lands while a pay POST is between its Holded read and `setCurrentPayment` finds no `paymentId` and cancels nothing; the new payment keeps the amount the POST read. The POST holds the invoice lock, but the webhook takes it only for a `paymentId` whose payment is PENDING. Decide in Task 13 whether the webhook takes the lock before reading the row.
+
+- ➕ (Task 12) the `book` action calls `bookPayment(ctx, {connection, paymentId, fields: readBookingFields(payment), deadline})` under the invoice lock it already holds; `bookPayment` applies the due rule itself, but `decidePayAction` still needs it to choose `book` or `paid` (`booking.state === "toBook"` and `nextAttemptAt <= now`).
 
 - [ ] `decide.ts`: `decidePayAction({invoice?, payment, booking, now})` (`invoice` from Holded or from the invoice row cache) returns the actions in the Solution Overview, in the stated order
 - [ ] `messages.ts` (texts in `es`, `ca`, `en`, `fr`, `pt`) and `pages.ts` (escaped pages: the pay page with a "Pagar" button (POST), "Nada pendiente", "Contacta con el comercio", "Pago en curso", "Enlace no válido", "Gracias", "No disponible")
@@ -479,6 +483,8 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/test/integration/{sweep,invoices-api}.test.ts`
 
 - ➕ (Task 10) the daily health check is not written yet: add it to `service/src/connection/health.ts` (`getWebhook(webhookId)`: disabled → enable and keep `disabledAt`; 404 → `missing`; 401 → `holdedKey: invalid`; 200 → both `ok`; every write through `connections.setHealth` with the ciphertext the check used). `setUpWebhook` there is the Recreate step.
+- ➕ (Task 12) the sweep calls `bookPayment(ctx, {connection, paymentId, deadline})` under `locks.take(connectionId, invoiceId)` for each due row (no `fields`: the row exists). `POST /api/bookings/:paymentId/retry` serves only the session's own connection: extend it (for example a `connectionId` in the body, accepted only for a disconnected connection with the same `moneiAccountId`) for the "Previous connection" Retry test.
+
 - [ ] `runSweep(now)`, as in the Solution Overview (due bookings per connection, daily health, purges)
 - [ ] UI (saleor style): sign in (Holded key, or MONEI key); new connection (Holded key, Live or Test, then Connect with MONEI, or "use an API key"); treasury picker; MONEI key replace; test-mode banner; warnings for the MONEI key check, `health.webhook` (disabled, missing with "Recreate webhook") and `health.holdedKey`; invoices list with Copy link and booking state ("waiting for the Holded quota reset" on such rows); "Needs attention" with Retry for `failed`; "Previous connection" bookings with their purge date; Disconnect (shows the unbooked list first, then the revoke-key hint). Until Task 15 the Connect buttons are hidden
 - [ ] `GET /api/invoices`: our rows only, no MONEI or Holded call

@@ -28,6 +28,7 @@ it.each([
   ["PUT", "/api/connection"],
   ["DELETE", "/api/connection"],
   ["POST", "/api/connection/webhook"],
+  ["POST", "/api/bookings/a1b2c3d4e5f60718293a4b5c6d7e8f9012345678/retry"],
 ])("refuses %s %s from another site", async (method, path) => {
   const response = await call(method, path, { origin: "https://evil.test", body: {} });
 

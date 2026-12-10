@@ -7,8 +7,10 @@ import {
   recreateWebhook,
   updateConnection,
 } from "../handlers/connection.ts";
+import { retryBooking } from "../handlers/bookings.ts";
 import { type AppContext, createAppContext } from "../handlers/context.ts";
 import { receiveHoldedWebhook } from "../handlers/holdedWebhook.ts";
+import { receiveMoneiCallback } from "../handlers/moneiCallback.ts";
 import { requireSession, signIn, signOut } from "../handlers/session.ts";
 import { readTreasuries } from "../handlers/treasuries.ts";
 import { fail } from "../http/respond.ts";
@@ -38,6 +40,9 @@ const routes: [pattern: string, methods: Partial<Record<string, Route>>][] = [
   ["/api/treasuries", { GET: allowAnyOrigin(requireSession(readTreasuries)) }],
   // Authenticated by the Holded signature, not by Origin.
   ["/api/webhooks/holded/:connectionId", { POST: allowAnyOrigin(receiveHoldedWebhook) }],
+  // Trusts only the payment fetched with the connection's key.
+  ["/api/callbacks/monei/:connectionId", { POST: allowAnyOrigin(receiveMoneiCallback) }],
+  ["/api/bookings/:paymentId/retry", { POST: requireSameOrigin(requireSession(retryBooking)) }],
 ];
 
 function matchRoute(path: string) {
