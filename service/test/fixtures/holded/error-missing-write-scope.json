@@ -1,0 +1,9 @@
+{
+  "status": 403,
+  "body": {
+    "type": "https://api.holded.com/problems/forbidden",
+    "title": "Forbidden",
+    "status": 403,
+    "detail": "Insufficient permissions: sales:invoices.write required."
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "headers": {
+    "content-type": "application/json",
+    "x-holded-webhook-account-id": "6b1ab78c20e0044f920b9841",
+    "x-holded-webhook-date": "2026-12-10T17:31:02Z",
+    "x-holded-webhook-event": "invoice.delete",
+    "x-holded-webhook-id": "6b1ae04e19f5b836f2041ec1",
+    "x-holded-webhook-signature": "sha256=62d601ac9244e5363e7c2a30e0ee0346c01056ba9cab3855dfed4352e2832f52",
+    "x-holded-webhook-version": "v1"
+  },
+  "body": "{\"id\":\"6b1ae1cf6b62cc41020b400d\",\"type\":\"invoice\",\"documentNumber\":null,\"contactId\":\"6b1ae0728ac4976d5d01e0f4\"}"
+}

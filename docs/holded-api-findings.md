@@ -1,0 +1,88 @@
+# Holded API v2 findings (spike, 2026-12-10)
+
+Holded trial account, number format comma, API v2 at `https://api.holded.com`. Two keys: "full" (Write on invoices, invoicing settings, contacts, payments, webhooks; Read on banks and usage) and "narrow" (the same, with Read on invoices). The spike used 53 Holded calls; Holded counted 48 (403s do not count). Fixtures: `service/test/fixtures/holded/` (API responses as `{status, body}`; webhook deliveries as `{headers, body}`, with `body` the raw bytes as a string).
+
+## Keys and scopes
+
+| Question | Answer |
+| --- | --- |
+| Does a Write level also allow reads? | **No.** The full key gets 403 on `GET /invoices`, `GET /contacts/{id}`, `GET /payments` and `GET /webhooks`. A key that reads and writes a resource needs Full. |
+| What does a missing scope return? | 403, `application/problem+json`, `detail: "Insufficient permissions: <scope> required."` (for example `sales:invoices.read`, `sales:invoices.write`, `contacts:contacts.read`, `accounting:payments.read`, `developers:webhooks.read`). The body names the scope. Fixtures `error-missing-read-scope.json`, `error-missing-write-scope.json`. |
+| Write probe `POST /invoices/000000000000000000000000/payments` | Without `sales:invoices.write`: 403 (the scope is checked first). With it: 404 `"Document with ID 000000000000000000000000 not found"` (`invoice-payment-probe-not-found.json`). The probe works: 404 = allowed, 403 = scope missing. |
+| `GET /invoices/000000000000000000000000` with the read scope | 404, `detail: "Not Found"` (`invoice-not-found.json`). |
+| Levels the connector needs | Invoices Full (read the invoice, record the payment), Contacts Read, Banks Read (treasury picker), Webhooks Full (list, get, create, enable, delete). No payments level: the payment POST uses `sales:invoices.write`, and bookings are found through the invoice (below). The e2e key also needs Write on invoicing settings and Full on contacts and payments (seed and cleanup). |
+| Scopes per endpoint | In the OpenAPI spec, `security[].bearerAuth`. `GET /webhooks`, `GET /webhooks/{id}` and `GET /webhooks/events` need `developers:webhooks.read`; create, enable and delete need `developers:webhooks.write`. `POST /invoices/{id}/payments` needs `sales:invoices.write` (not a payments scope). `GET /payments` needs `accounting:payments.read`. |
+
+## Quota and rate limit
+
+| Question | Answer |
+| --- | --- |
+| `GET /api/v2/usage` | `{type: "automation_token", period: "2026-12", usage, limit: 5000, count, secondary_usages: {<operation>: n}, user_usages, next_plan, next_limit}` (`usage.json`). The trial limit is 5000. |
+| Which calls count? | Every answered call counts, also `GET /usage`, 404, 409 and 422. A 403 for a missing scope does not count (no usage header; 45 calls, 5 of them 403, usage 40). |
+| Headers on success | `x-api-usage` and `x-api-usage-remaining`. No `X-RateLimit-*` header on a 200. A 429 was not provoked (it would cost quota and time). |
+| Latency | Most calls take 0.2-1 s. In one window of about 2 minutes (17:25-17:27 UTC) calls were slow: numbering series create 6.8 s, contact create 4.0 s, invoice create 9.0 s, invoice read 15.5 s, the next read 6.0 s, approve 8.7 s; one later payment POST took 5.7 s. The cause is unknown. An 8 s deadline would have cut 3 of 53 calls. |
+
+## Amounts and language
+
+| Question | Answer |
+| --- | --- |
+| Comma account, no headers | `"1234,56"`, `"0,00"`; no thousands separator (`invoice-draft-comma.json`). |
+| `X-Number-Format: dot` + `X-Decimals: 2` | `"1234.56"`, `"0.00"`, `"-500.00"` (`invoice-draft-dot.json`, `invoice-overpaid.json`). |
+| Webhook amounts | Dot strings whatever the account format: `"1234.56"` in invoice events, but `"1500"` (no decimals) in a payment event; line `price` is a float (`1234.5599999999999`). |
+| `language` from the API | The code sent at creation (`"en"`, `"fr"`), returned by `GET /invoices/{id}`. |
+| `language` in webhooks | **Not reliable.** `invoice.create` and `invoice.update` say `"es"` (the account default) for invoices whose API value is `en` and `fr`; `invoice.approve` sends `null`. |
+
+## Webhooks
+
+| Question | Answer |
+| --- | --- |
+| `GET /webhooks/events` | Not run: needs `developers:webhooks.read`, which neither key has. `invoice.{create,update,delete,approve}` and `payment.{create,update,delete}` were accepted at create. |
+| Create | 201 `{id, url, events, version: "v1", enabled: true, created_at, updated_at, secret, disable: null}`. The secret is `whsec_` + 64 characters (`webhook-create.json`, secret replaced). |
+| A second webhook for an event that is taken | 409, plain JSON `{"message": "Account \"<holdedAccountId>\" already has a webhook subscribed to event \"invoice.create\""}` (`webhook-conflict.json`). The message names one event, so the rule is probably one webhook per **event** per Holded account; a second webhook for other events only was not tried. The narrow key got this 409 for the full key's webhook. |
+| Do keys share webhooks? | Yes for writes: a webhook created with the full key was deleted with the narrow key (proven: the full key could then create a webhook for the same event, 201). List and `GET /webhooks/{id}` visibility per key: not run (no read scope). |
+| Delete | 204, also for an id that is already deleted (delete is idempotent; a 204 proves nothing). |
+| Revoking the key that created a webhook | Not run: key revocation needs the UI, and it would break the e2e key. |
+| Headers | `x-holded-webhook-{event,date,signature,id,account-id,version}`, `content-type: application/json`, `user-agent: Go-http-client/2.0`. `x-holded-webhook-id` is the **subscription id** (the same value on every delivery), not a delivery id. `x-holded-webhook-date` is `2026-12-10T17:25:34Z` (seconds, UTC). |
+| Signature | `x-holded-webhook-signature: sha256=<hex>` = HMAC-SHA256 of the **raw body**, with the whole secret string (`whsec_…`, prefix included) as the key. Lowercase hex. `<date>.<body>` does not match. All 21 deliveries verified (`webhooks/signature.json`). |
+| Redelivery | Seen once: a delivery answered 500 came again 66 s later with the same body bytes, date and signature. There is no delivery id, so a handler must be idempotent. The retry count, the behaviour on 503 and when Holded disables a failing webhook were not seen. |
+| Body shape | camelCase. `invoice.create` (draft): full invoice, `isDraft: true`, `documentNumber: null`. `invoice.approve`: sparse: `id`, `type`, `documentNumber`, `date`, `contactId`, `total`, `subtotal`, `isDraft: false`, every other field `null`. `invoice.update`: full invoice, `isDraft: null`, with `approvedAt`, `paymentsPending` and `payments[] {paymentId, amount, date, paymentMethod}`. `invoice.delete`: `{id, type, documentNumber, contactId}`. |
+| Events on approve | `invoice.approve` and `invoice.update` in the same second; the order changes (approve first for invoice A, update first for invoice B). |
+| Events on a recorded payment (API) | `payment.create` and `invoice.update`. Deleting a payment: `payment.delete` and `invoice.update`. |
+| Editing a payment amount (`PUT /payments/{id}` `{amount: "20.00"}` on a 10.00 payment) | 200 `{"status": 1}`; only `payment.update` fires (amount `"20"`, `status: "partial_paid"`). The invoice does not change: `payments_total` stays `"10.00"`, `payments_pending` stays `"111.00"`, and no `invoice.update` fires. So every change of the invoice's pending amount seen in the spike fires `invoice.update`. Edits in the Holded UI were not tried. |
+| `payment.create` body | `{id, description, amount, contactId, contactName, date, status: "paid", bankingAccountId, reconciliationStatus}`. **`description` is `"Factura SPK-2026-001 "`, not the description we sent** (`"MONEI TEST spikepay0001 · card"`). |
+| Events on cancel | Not seen: `POST /invoices/{id}/cancel` answered 422 `"Invoice could not be cancelled"` for an approved, partly paid invoice and for an approved, unpaid one (`invoice-cancel-refused.json`). The spec has no `invoice.cancel` event. |
+| Approved at creation (`invoice.create` with `isDraft: false`) | Not run: the API has no flag for it; it depends on an account setting ("auto-approve new documents"). |
+
+## Recording payments
+
+| Question | Answer |
+| --- | --- |
+| Response | 201 with `{"status": "<invoice status before this payment>"}` (`"pending"`, then `"partial"`), not an empty body (`invoice-payment-created.json`). |
+| Without `treasury_id` | Accepted. The trial has no treasury account (`treasury-accounts-empty.json`); `payments_detail[].bank_id` is `""`. |
+| Partial amount (234.56 of 1234.56) | `status: "partial"`, `payments_pending: "1000.00"` (`invoice-partial.json`). |
+| Amount above the pending balance (1500.00 of 1000.00) | **Accepted** (201). `status: "completed"`, `payments_total: "1734.56"`, `payments_pending: "-500.00"` (`invoice-overpaid.json`). Holded never refuses a second booking. |
+| When does it show? | In `GET /invoices/{id}` `payments_detail[] {id, amount, date, bank_id}` 0.6 s after the POST (the first read). `payments_detail` has no description. `GET /payments?document_id=` was not run (no `accounting:payments.read`). Its spec item has no `description` field (`id, bank_account_id, contact_id, contact_name, amount, date, status, reconciliation_status, total_*, document_type, document_id`), and the payment webhooks show `"Factura <number> "`. **A booking cannot be found by its description.** |
+| Date | `date: "2026-12-10"` is returned as `"2026-12-10"` by the API and as `"2026-12-09T23:00:00+00:00"` (Madrid midnight) in webhooks. |
+
+## Cleanup
+
+| Item | Result |
+| --- | --- |
+| Approved invoice | `DELETE` → 422 `"Cannot delete document <id> because it has already been approved or reported"` (`invoice-delete-approved-refused.json`), also in a series with `verifactu_excluded: true`. Cancel → 422 (above). Approved invoices stay. |
+| Draft invoice | `DELETE` → 204; fires `invoice.delete`. |
+| Payment | `DELETE /payments/{id}` (`accounting:payments.write`) → 204; fires `payment.delete` and `invoice.update`. |
+| Contact with approved invoices | `DELETE` → 204. |
+| Numbering series with approved invoices | `DELETE /numbering-series/invoice/{id}` → 204. |
+
+## Left in the trial account
+
+Two approved invoices, `SPK-2026-001` (1234.56) and `SPK-2026-002` (121.00), with no payments, whose contact and series are deleted. No webhook is left: each delete was proven by a later create for the same event (201), and the last webhook was deleted the same way as the proven ones.
+
+## Fixtures not captured
+
+The keys have no read level on these resources, so later tasks use the spec example (marked as such) until a key with Full on invoices and webhooks and Read on contacts exists:
+
+- `GET /webhooks` and `GET /webhooks/{id}` (Tasks 9, 10, 14)
+- `GET /contacts/{id}` (Task 13)
+- a non-empty `GET /treasury/accounts` (Task 10)
+- a 429 (Task 9; its headers come from the spec)

@@ -1,0 +1,9 @@
+{
+  "status": 404,
+  "body": {
+    "type": "https://api.holded.com/problems/not-found",
+    "title": "Not found",
+    "status": 404,
+    "detail": "Document with ID 000000000000000000000000 not found"
+  }
+}
