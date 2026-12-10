@@ -1,0 +1,579 @@
+# MONEI x Holded connector 1.0 (rewrite on the saleor-monei template)
+
+Trello: https://trello.com/c/KX6z66YD
+
+## Overview
+
+- Holded is an ERP and invoicing tool that many Spanish SMEs use. This connector gives every approved Holded invoice a MONEI pay link. When the buyer pays, the connector records the payment on the invoice in Holded, and Holded marks the invoice paid.
+- MONEI hosts the connector for many merchants. A merchant can self-host it by deploying their own AWS stack, as with saleor-monei.
+- The draft in this repo (v0.1, 2026-12-08) is replaced, not extended. Read it only as a list of claims. The claims were checked against Holded's OpenAPI spec. Defects found:
+  - A comma number format makes every link fail.
+  - The link was meant for `notes`, an internal field that the buyer never sees.
+  - A Holded payment can be recorded twice.
+  - The old MONEI payment stays open at the old amount when a new one is made.
+  - It serves one merchant only.
+- The quality bar is the same as saleor-monei, WooCommerce and PrestaShop: CI with real tests, Playwright e2e against the MONEI test API, a release workflow, a `MONEI/Holded/<version>` User-Agent, and docs.
+- **v1 scope (user decisions, 2026-12-10):** Connect with MONEI is in v1; buyer pages follow the invoice language; the merchant sends the link (Copy link), and the connector sends no email in v1; opening the link shows a "Pagar" button and the click creates the payment; self-hosting = your own AWS stack; `orderId` = Holded invoice id; a disconnected connection keeps its keys 30 days (90 days at most) to record late payments.
+
+## Context (from discovery)
+
+- **Template:** `/home/dmitriy/Work/MONEI/saleor-monei` (1.0.1). Copy its layout and tooling, without its Saleor and storefront parts:
+  - `service/{src,test/{unit,integration},ui}`, with `entries/{http,lambda,node,router,serveConfigUi}.ts`, `connect/{callback,messages,page,service,start}.ts` (Connect with MONEI through `Connect.start` and `Connect.exchange` of `@monei-js/node-sdk`; saleor's `begin.ts` needs the Saleor dashboard as `window.opener` and is not copied), `crypto/secrets.ts` (AES-256-GCM, key in SSM; `ENCRYPTION_KEY` only with `STAGE=local`), `deadline.ts`, `monei/{client,userAgent,errors,credentials}.ts`, `db/{table,locks,conflicts}.ts` (single-table DynamoDB through dynamodb-toolbox), `env.ts` (zod).
+  - `service/serverless.yml` (osls; CloudFront sends `/api/*` to the API and the rest to the S3 UI; the policy forwards `Origin`; one `CriticalAlarm` on a `level: critical` log filter, lines 242-296), `buildspec.yml`, `Dockerfile` (dev and e2e stages only), `compose.yaml`, `Makefile`, `scripts/init-env.mjs`.
+  - `e2e/` (Playwright, docker compose, cloudflared quick tunnels, `scripts/scan-logs.ts`, `test/{scan-logs,tunnel}.test.ts`, `specs/connect.spec.ts` (broker replaced by a stub page), `specs/smoke-remote.spec.ts`, `specs/support/hosted.ts` `completeHostedCardByCallback`).
+  - `.github/workflows/{ci.yaml,e2e.yaml,publish.yml}`.
+  - Integration tests intercept HTTP with `nock` and use DynamoDB Local (`service/test/integration/connect.test.ts` covers Connect, including "exchanges the code only once when two callbacks arrive concurrently").
+  - Tooling: pnpm 12, Node 26, TypeScript 7, vite-plus lint, vitest 5.
+- **Holded API v2:** the spec at https://api.holded.com/openapi/api2.json is the source of truth.
+  - Auth is `Authorization: Bearer <key>`, with scopes per key. One server only (production). No sandbox, no third-party OAuth.
+  - Limits: 100 requests per minute and a monthly quota by plan (Light 0, Starter 500, Growth 2,000, Standard 7,500), per Holded account: every key and every other integration of the merchant share them. A 429 carries `Retry-After`, `X-RateLimit-Reset` and `X-RateLimit-Window` (`minute` or `month`). `GET /api/v2/usage` (`developers:usage.read`) returns the month's usage.
+  - Amounts are strings in the account's number format (comma by default). `X-Number-Format: dot` and `X-Decimals: <n>` change the output. Write amounts with a dot.
+  - `GET /api/v2/invoices/{id}` (id pattern `^[a-f0-9]{24}$`) returns `document_number`, `contact_id`, `currency`, `language`, `status` (`failed|completed|pending|partial|cancelled`), `draft`, `payments_total`, `payments_pending`, `payments_detail[]`. `notes` is internal; `body` is printed.
+  - `POST /api/v2/invoices/{id}/payments` (`sales:invoices.write`) takes `{amount (dot string), currency, treasury_id, date, description}` and answers 201 with an empty body. No idempotency key.
+  - `GET /api/v2/payments?document_id=&document_type=invoice&type=collection` (`accounting:payments.read`) lists collections with `description`. Cursor-paginated (`limit` ≤ 200, `cursor`, `has_more`).
+  - Webhooks: `POST /api/v2/webhooks` requires `{url, events}` and returns `secret` (`whsec_…`). It answers 409 "An event subscription already exists for this account" and 422 when the URL is not public. `GET /api/v2/webhooks` list items carry `id`, `url`, `events`, `enabled`. `GET /api/v2/webhooks/{id}` also returns `disable` (`at`, `reason`). `POST /api/v2/webhooks/{id}/enable` and `GET /api/v2/webhooks/events` exist. Events include `invoice.{create,update,delete,approve}` and `payment.{create,update,delete}`; there is no invoice cancel event.
+  - `GET /api/v2/treasury/accounts` lists treasury accounts. `GET /api/v2/contacts/{id}` returns `name`, `email`.
+  - Webhook headers: `x-holded-webhook-{event,date,signature,id,account-id,version}`. The signature is `sha256=<hex HMAC>`. The developer docs sign the raw body; the help center signs `<date>.<body>`. The invoice webhook body is camelCase.
+- **MONEI facts:**
+  - A successful SALE is stored as operation status `AUTHORIZED` (`common/src/checkout/provider/redsys/response.ts:626-627`), which is public `SUCCEEDED` (`payments-service/src/lib/utils.ts:58-60`). A refund is a separate `REFUNDED` operation; the sale stays `AUTHORIZED` (`payments-service/src/getPayment/utils.ts:39-80`). `payments-service/src/validatePayment/checks/duplicate.ts:5-9` blocks a new payment whose `orderId` matches an operation that is `AUTHORIZED`, `PRE_AUTHORIZED`, `PAID_OUT`, or another `PENDING_PROVIDER`, at create and again at confirm. So with `orderId` = invoice id, MONEI allows one successful payment per invoice, refunded or not. `PENDING` is not blocked.
+  - `createPayment` sets `autoRegenerate` when the body has no `completeUrl` and no `autoRecover` (`payments-service/src/createPayment/createPayment.ts:164-166`); the hosted page then sends a buyer on a finished link to another PENDING payment with the same `orderId` (`hosted-payment-service/src/showPayment/utils.ts:23-40,189`). We send `completeUrl`, `failUrl`, `cancelUrl` and `autoRecover: false`, so a declined buyer returns to our pay link, which makes a new payment we track.
+  - The hosted page sends a paid payment to `completeUrl` and a FAILED one to `cancelUrl` (`hosted-payment-service/src/showPayment/showPayment.ts:88-101`). The payment page reads `?locale=xx` first (monei-js `apps/payment-page/src/i18n.ts`); this is undocumented, and `showPayment` drops the query on a merchant custom domain.
+  - The public cancel (`payments-service/src/cancelPayment/handler.ts:28-33`) passes no `expectedStatus`. It answers 400 "The payment cannot be canceled" (`payments-service/src/lib/validateRelatedOperation.ts:27-33`) for a payment the buyer is confirming, and for one that became SUCCEEDED, FAILED or EXPIRED after our read. The public API shows a confirming payment as PENDING (`common/src/internals/payments.ts:291`).
+  - `createPayment` validates `customer.email` (`z.email()`) and `customer.name` (XSS check) (`common/src/models/schemas/customer.ts`); a bad value answers 400. The default `expireAt` is 7 days.
+  - Timestamps: `createdAt` and `updatedAt` are Unix seconds (`payments-service/src/getPayment/utils.ts:68`, `src/lib/utils.ts:150`); `updatedAt` can be absent.
+  - MONEI sends a callback once per operation, and not for refunds (`payments-service/src/paymentResult/actions/handleCallback.ts:46-56,79-86`); a 2xx answer is final. A non-2xx answer is retried hourly: 30 times live (`common/src/config/prod.ts:154`), 3 times in test mode (`handleCallback.ts:108`). The first failed live callback emails the merchant admin.
+  - The API key authorizer answers 401/403 for a rotated key, for a blocked or unapproved account, and on some transient read errors (`cognito-service/src/apiKeyAuthorizer/apiKeyAuthorizer.ts:231-236,291-294,310`).
+- **Connect with MONEI:** a client must exist in `API_KEY_INTEGRATIONS` (`common/src/models/ApiKeyModel.ts:24`), the AppSync `ApiKeyIntegration` enum with lowercase values (`common/src/graphql/appSync/schema.graphql:2357`, `common/src/graphql/appSync/api.ts`, `appsync-service/src/schema/apiKeys.graphql:10-17`, checked by `appsync-service/src/schema/commonEnums.test.ts` against the installed common), the broker `CLIENTS: Record<ApiKeyIntegration, …>` with `moneiHosts` (`authorization-service/src/broker/integrations.ts:27,76-81`, test `integrations.test.ts:9-17`), the node-sdk `CLIENTS` (`monei-node-sdk/connect.ts:43-51`, `ConnectClient`; no `moneiHosts`, so `callbackProblem` refuses every MONEI-like host), and the dashboards label map (`dashboards/apps/dashboard/src/routes/-api-settings/scoped-api-keys-table.tsx:27`). Saleor was added in https://github.com/MONEI/common/pull/2763 and https://github.com/MONEI/appsync-service/pull/1048. Holded keeps the default integration scopes (`common/src/authorization/catalogue.ts:552-557`). The consent page can return a `live` and a `test` key (`Connect.exchange` → `{live?, test?, errors?}`, `authorization-service/src/broker/integrationApprove.ts:12,28-31`). Each Connect run mints new keys, capped at `ACTIVE_API_KEY_CAP = 20` per account (`account-service/src/utils/apiKeys.ts:7`), and the broker has no sign-in without a key, so Connect is used only to get the key, never as a login.
+- **Docs repo:** `/home/dmitriy/Work/MONEI/docs` (default branch `master`). Sibling page `docs/accounting/odoo.mdx`; Spanish twins under `i18n/es/docusaurus-plugin-content-docs-docs/current/`; sidebar `sidebars.ts:54` (`items: ['accounting/odoo']`); changelog `docs/changelog.mdx`.
+
+## Development Approach
+
+- **Testing approach:** Regular (code first, then tests in the same task).
+- Complete each task fully before the next. Small, focused changes. Every task that changes code adds or updates tests, and all tests pass before the next task.
+- Each task registers its own routes in `service/src/entries/router.ts`, adds session routes to the shared "401 without a session" test, and adds guarded routes to the write-guard wiring test.
+- Tests follow the user's Rule 8 and the MONEI conventions doc (D4, D7): call the module's interface; mock only at an I/O edge (Holded, MONEI and broker HTTP through `nock`, the AWS SDK, the clock); expected values are literals from the spec; no tautological tests, redundant variants or implementation-detail pins.
+- Read the MONEI code conventions doc before you write code: `gh api repos/MONEI/claude-routines/contents/docs/code-conventions.md --jq .content | base64 -d`.
+- Update this plan when the scope changes.
+
+## Testing Strategy
+
+- **Unit** (`service/test/unit`): pure rules only: money, link token, session cookie, Holded signature, pay decision, Madrid date, page language, User-Agent, env parsing.
+- **Integration** (`service/test/integration`): HTTP routes through `entries/http.ts`, and repositories, against DynamoDB Local. Holded, MONEI and the Connect broker are intercepted with `nock`; Holded replies are the sanitized real responses from Task 1.
+- **E2E** (`e2e/specs`): Playwright against the real MONEI test API and a real Holded account. Payments use the manual MONEI test key; the Connect buttons run against a stub broker page, as saleor `connect.spec.ts` (real consent needs a MONEI login and runs in the dev smoke). The service runs in docker compose behind a cloudflared quick tunnel. Each run uses its own `E2E-<run>` numbering series and cleans up.
+  - Quota budget: one run is about 40 Holded calls. E2E runs weekly, on manual dispatch, and on same-repo PRs that change anything outside `docs/**` and `*.md`, one run at a time. Growth's 2,000 calls cover about 45 runs a month.
+- **Smoke:** `smoke-remote.spec.ts` against a deployed stage (run in Post-Completion).
+
+## Progress Tracking
+
+- Mark completed items `[x]` at once.
+- Prefix new tasks with ➕ and blockers with ⚠️.
+- Keep this plan in step with the work.
+
+## Solution Overview
+
+- **Hosting:** one codebase on Lambda (osls) behind CloudFront. Every server route is under `/api/`. The Node entry is for local development and e2e only.
+- **Credentials:**
+  - Holded: the merchant pastes an API key.
+  - MONEI: Connect with MONEI (client `holded`), or a typed `pk_test_`/`pk_live_` key (other prefixes are refused). A typed key is checked with `paymentMethods.getAllowed()` → `{accountId, livemode}` (saleor `manualCredential.ts`), which sets the connection's mode. A Connect key's account and mode come from the broker offer.
+  - All secrets are stored encrypted.
+- **Connect flow:** the merchant picks Live or Test, then:
+  1. `POST /api/connect/start` (write guard) takes `{holdedKey, mode}` for a new connection, or `{mode}` with a session for Reconnect (the connection's own mode). A new connection first passes the Holded checks (below). The route stores a Connect state (`holdedKey` encrypted or `connectionId`, `mode`, verifier, nonce hash, 10-minute TTL), sets the nonce cookie `__Host-holded-connect-<state>` (one cookie per state, so a second start in another tab does not break the first; `HttpOnly; Secure; SameSite=Lax`, as saleor `service.ts:19` and `begin.ts:106`) on its own response, and returns the broker URL from `Connect.start("holded", redirectUri, MONEI_CONNECT_URL)`. The UI then navigates to it. There is no begin route, so a state link sent to another person fails at the callback (no nonce cookie in that browser).
+  2. `GET /api/connect/callback` checks the nonce cookie against the state, consumes the state once (conditional), and calls `Connect.exchange`. Only the offer of the chosen mode is used. No offer for that mode → an error page with the broker code (for example `not_approved`), nothing saved. An offer for the other mode is not stored. Every page after the exchange that does not keep a minted key (other mode, refusal, "already connected") tells the merchant to revoke the "Holded" key of that time in MONEI (Configuración → Acceso a API): the broker only adds keys (`account-service/src/createIntegrationApiKey/createIntegrationApiKey.ts`), and 20 active keys (`ACTIVE_API_KEY_CAP`) block every Connect plugin of the account.
+     - New connection: create it (below) and set the session cookie.
+     - Reconnect: the connection comes from `STATE#.connectionId`, never from the session cookie (the browser does not send a Strict cookie on the redirect back from the broker). Refused when that connection is disconnected or the offer's `accountId` differs from the stored one; otherwise `moneiKey` is replaced and a session cookie is set. The page tells the merchant to revoke the old key.
+     - Budget (HTTP API stops at 30 s): the exchange gets up to 20 s (the broker redeems the code, then creates the key with a 15 s timeout and 9 s minimum, `authorization-service/src/broker/integrationToken.ts:31-40,150`; `Connect.exchange` has no abort signal, so this is a `Promise.race`). The connection is saved right after. The webhook step of connection creation runs only if at least 6 s are left; otherwise the connection is kept with `health.webhook: missing` and the page offers Recreate.
+  - Manual path: `POST /api/connection {holdedKey, moneiKey}` runs the Holded checks, `getAllowed` and creation in one request.
+- **Holded checks:** read probes (`listTreasuries`; `getInvoice` and `getContact` on the well-formed missing id `000000000000000000000000`; `GET /api/v2/payments?limit=1`) and a write probe (`POST /invoices/000000000000000000000000/payments`, expecting 404, not 403, if Task 1 shows Holded checks the scope first). Then list the webhooks. A webhook with our URL means exactly our host and the path `/api/webhooks/holded/<connectionId>`; every other webhook is left alone. "Ours" means our URL and an `id` equal to that connection's stored `webhookId` (the `connectionId` is readable in every pay token, so anyone can point a webhook of their own Holded account at it; the `id` match stops that). A webhook with our URL for a disconnected or unknown connection, or with a wrong `id`, is deleted. One of ours for another active connection refuses with "Another MONEI connection (maybe in test mode) uses this Holded account. Sign in and disconnect it first." A key change passes the checks with the connection being edited excluded.
+- **Connection creation** (shared by Connect and the manual path): one connection per MONEI account (test and live are separate MONEI accounts): connection + `ACCT#` guard in one conditional transaction; a conflict refuses with "This MONEI account is already connected. Sign in instead." and creates no webhook. Then list the webhooks again (a second connect may have finished since the start checks), create the webhook to `/api/webhooks/holded/{connectionId}` for the events Task 1 proves we need (at least `invoice.approve`, `invoice.create`, `invoice.update`, `invoice.delete`, and `payment.*` if a recorded payment fires no `invoice.update`), and store its id and secret encrypted. If the webhook step fails (409, 422, other) or has no time left, the connection is kept with `health.webhook: missing`, the merchant is signed in, and the page shows the reason and "Recreate webhook" (so no minted MONEI key is thrown away).
+- **Session:** a stateless cookie, HMAC-signed `{connectionId, exp}`, HttpOnly, Secure, SameSite=Strict, Max-Age 12 h. Every session route reads the connection; a disconnected connection answers 401. The cookie is set by connection creation, by Reconnect, and by `POST /api/session`, which only signs in and never changes keys:
+  - `{holdedKey}`: list the webhooks with that key; ours (URL and `id` match) for an active connection gives the `connectionId` (1 Holded call; any valid key of that Holded company works if Task 1 shows all keys see the same webhooks, so a lost key is replaced in Holded);
+  - `{moneiKey}` (`pk_` only): `getAllowed` → the `ACCT#` guard → the connection. It is the way in when our webhook is gone.
+- **Key replacement:** `PUT /api/connection` accepts `holdedKey` (Holded key change, below), `moneiKey` (`pk_` only, `getAllowed` must give the same account and mode), and `treasuryId`. Reconnect with MONEI is the other way to replace the MONEI key.
+- **Write guard:** `POST /api/connect/start`, `POST /api/connection`, `POST|DELETE /api/session`, `PUT|DELETE /api/connection`, `POST /api/connection/webhook` and `POST /api/bookings/{id}/retry` accept only an `Origin` exactly equal to `PUBLIC_BASE_URL`. The pay form POST, the MONEI callback, the Connect callback (state + nonce) and the Holded webhook (signature) are not guarded.
+- **Health** (one `health` field per connection: `webhook` `ok|disabled|missing`, `holdedKey` `ok|invalid`, `checkedAt`), checked daily by the sweep for active connections with `GET /api/v2/webhooks/{webhookId}`:
+  - disabled → enable it, keep `disabledAt` from `disable.at`; the UI says that invoices approved since then have no link;
+  - 404 → `missing`; the UI offers "Recreate webhook" (`POST /api/connection/webhook`), which runs the webhook step of connection creation (list, delete webhooks with our URL and a wrong `id`, create) for the same `connectionId` and stores the new id and secret, so links keep working;
+  - 401 → `holdedKey: invalid`; the UI asks for a new Holded key;
+  - 200 → `{webhook: ok, holdedKey: ok}`; a successful enable or Recreate sets `webhook: ok`, and a successful booking POST sets `holdedKey: ok`, so a transient failure never leaves a warning forever;
+  - every health write is conditional on the Holded key ciphertext the request used, so a late 401 for an old key cannot mark a new key invalid.
+  - `GET /api/connection` also calls `getAllowed` with the stored MONEI key on every config page load and shows a warning on 401 or 403 (no stored flag).
+  - Bookings and pay errors log at `level: critical` (one alarm, as saleor). On a disconnected connection a MONEI 401 or 403 logs at warning level (the merchant was told to revoke the old key).
+- **Holded quota:** a 429 with `X-RateLimit-Window: month` is `monthLimit` (wait until `X-RateLimit-Reset`); every other 429, 5xx and timeout is `retryable`. A `toBook` row waiting for the reset shows "waiting for the Holded quota reset" in the UI.
+- **Test mode:** the UI shows a banner that test payments are recorded as collections in the connected Holded account; booking descriptions start with `MONEI TEST`.
+- **Invoice rows:** the approve webhook (`invoice.approve`, and `invoice.create` with `isDraft` false) upserts the invoice (`documentNumber`, and `language` when the body has it) with its owned fields only, with no Holded call. Drafts write nothing. The pay POST stores `language` from the invoice it reads.
+- **Pay link:** `/api/pay/{token}`. The token is base64url `{connectionId, invoiceId}` plus an HMAC with a key derived (HKDF) from the service key. No expiry, because the amount is read live. The merchant copies it from the config page's invoice list (Copy link) into their own email or message.
+- **Pages:** server-rendered and escaped. Page language: the invoice `language` when it is one of `es`, `ca`, `en`, `fr`, `pt`; else the best supported `Accept-Language` choice; else `es`.
+- **GET has no side effects.** `GET /api/pay/{token}` shows the invoice number and a "Pagar" button from our own row, with no MONEI or Holded call, so mail scanners and link previews cost nothing. `POST /api/pay/{token}` does the work.
+- **Pay on POST:**
+  1. Take the invoice lock (held → "Pago en curso"), then read the connection: disconnected → "Enlace no válido". A disconnect that lands after this read is harmless: the new payment's callback is still booked (a disconnected connection keeps booking for 30 days).
+  2. Read the current MONEI payment and the booking (our table). Read the live invoice from Holded, except in two cases: the payment is paid and its booking row is missing, `toBook` or `failed` (`book` and `paid` need no invoice); or it is PENDING and MONEI created it less than 5 minutes ago (`reuse` without a Holded read, so repeated presses of "Pagar" cost at most one Holded read per 5 minutes; MONEI reads cost no Holded quota).
+  3. Run the pure `decidePayAction`. Order: a paid payment with no booking row or a `toBook` row that is due → `book` (first, even on a completed or cancelled invoice, because the money was received); a paid payment with a `toBook` row not yet due or a `failed` row → `paid`; then the invoice state; then the payment state. Actions:
+     - `reuse`: the PENDING payment has the pending amount; redirect to it;
+     - `replace`: the PENDING payment has another amount; cancel it, then create a new one;
+     - `cancelOnly`: the invoice is no longer payable but a PENDING payment exists; cancel it, then "Nada pendiente";
+     - `create`: no payment, or FAILED, CANCELED or EXPIRED;
+     - `book`: book it, then "Gracias";
+     - `paid`: "Gracias" without a Holded call;
+     - `nothingPending`: draft, cancelled, completed, or pending ≤ 0;
+     - `contactMerchant`: a paid or REFUNDED payment exists and an amount is still pending (MONEI refuses a new payment for this `orderId`), or the invoice is not EUR;
+     - `inProgress`: PENDING_PROCESSING.
+  4. After a cancel 400, read the payment again and decide once more; still PENDING → "Pago en curso".
+  5. A create reads the contact (`name`, `email`), then sends `orderId` = invoice id, `autoRecover: false`, `description` in the page language ("Factura <documentNumber>", "Invoice <documentNumber>", …), `callbackUrl`, `completeUrl`, `failUrl`, `cancelUrl`, and the contact's email and name only when they pass MONEI's checks (else left out; the hosted page asks the buyer). It writes a `PAY#<paymentId>` row and sets the current payment (`paymentId`) on the invoice row before the redirect.
+  6. Every redirect to a MONEI payment (`create` and `reuse`) goes to `nextAction.redirectUrl` with `locale=<page language>` set through the `URL` API (the URL may already have a query).
+  7. A create 400 for a duplicate `orderId` → "Contacta con el comercio"; any other create 400 → "No disponible" and a log of the MONEI message. A MONEI 401 or 403 → "No disponible" and a critical log. A Holded 429 or 5xx → "No disponible". A Holded 404 → cancel a PENDING payment, then "Nada pendiente".
+- **Paid statuses:** `SUCCEEDED`, `PAID_OUT`, `PARTIALLY_REFUNDED` are booked for the payment's original `amount`. The booking date is the Madrid date of `paidAt`: `updatedAt` when first seen as SUCCEEDED (the success time), else `createdAt` (first seen as PAID_OUT or PARTIALLY_REFUNDED, when `updatedAt` is the payout or refund time; also when `updatedAt` is absent). `REFUNDED` before booking is never booked (`skipped`). No AUTH flow, so AUTHORIZED does not occur.
+- **Return URLs:** `completeUrl` = `/api/pay/{token}?return=1`; `failUrl` and `cancelUrl` = `/api/pay/{token}`. With `return=1`, GET reads the MONEI payment: paid → book only under the `decidePayAction` rule, then "Gracias"; PENDING_PROCESSING → "Pago en curso"; else the pay page. This also works on a disconnected connection, so a buyer who just paid never sees "Enlace no válido".
+- **Invoice changes:** on `invoice.update`, `invoice.delete` and (per Task 1) `payment.*` for an invoice whose current payment is PENDING, re-read the invoice under the lock. Cancel the payment when the pending amount differs, or the invoice is gone (404) or not payable. A cancel 400 with the payment still PENDING means the buyer is paying the old amount: answer 200 and leave it. Skip the re-read when there is no current PENDING payment (this includes the event our own booking fires). Lock held or Holded 429/5xx → 503, so Holded redelivers.
+- **Booking (record the payment in Holded, at most once):**
+  - Callback: the body is used only for its payment `id`; no signature check. Unknown or purged connection → 204. No `PAY#<paymentId>` row of this connection → 401 with no MONEI fetch (as saleor `handlers/callbacks/monei.ts:82-85`), so a forged id costs nothing; the route keeps saleor's throttle (`serverless.yml:120-127`). Fetch the payment with the connection's key and act on the fetched data only (fetch 404 → 204; other fetch error → 502, so MONEI retries; a 401 or 403 also logs critical). Ignore it (204) unless `accountId` and `livemode` match the connection and `orderId` names an invoice row of this connection. On a paid status, write the `toBook` marker (`paidAt`, `amount`, `method`) without a lock, only when no booking row exists (the callback is unauthenticated, so a replay must not re-arm a `failed` row the merchant may have recorded by hand); a failed marker write → 500. Then, only for a new or due `toBook` row, try `bookPayment` under the lock (a held lock leaves the marker for the sweep; a replay of a waiting row does not skip its backoff) and answer 200. A Holded failure stays in the marker; it never reaches MONEI.
+  - `bookPayment` (caller holds the lock) runs only on a missing row or a `toBook` row; a `failed` row is booked again only after Retry, because the merchant may have recorded it by hand:
+    1. If `postedAt` is less than 2 minutes old, set `nextAttemptAt` to `postedAt` + 2 minutes and stop (Holded may still be writing an earlier POST).
+    2. List the invoice's collections (all pages). If any `description` contains the payment id, mark it `booked`.
+    3. Read the payment from MONEI; REFUNDED → `skipped`, stop. Claim the POST with a conditional `markPosted` (`postedAt` absent or older than 2 minutes); if the claim fails, stop. POST with `treasury_id` (the connection's `treasuryId`; left out when unset), the Madrid date of `paidAt` and the description `MONEI <paymentId> · <method>` (`MONEI TEST …` in test mode); mark it `booked`.
+    4. `retryable` keeps `toBook` with an exponential `nextAttemptAt` (15 minutes doubling, capped at 6 h); after 20 attempts it becomes `failed`. `monthLimit` keeps `toBook` until `X-RateLimit-Reset`, and a Holded 401 keeps it 6 h and sets `health.holdedKey: invalid`; neither spends an attempt. Any other 4xx → `failed` with `holdedStatus`. Every `failed` logs at critical level. A `failed` row shows in the UI with Retry, which sets `toBook` again.
+    5. `markToBook` and `retry` set `nextAttemptAt` to now. `booked`, `failed` and `skipped` remove the row from the `due` index.
+- **Sweep** (every 15 minutes): list connections through the sparse `conns` index; for each, query its `due` partition for at most 20 rows due now, so one connection's backlog never delays another. Then the daily health check of active connections (`health.checkedAt` older than a day), then purges (below). No scan of PENDING payments: callbacks retry, and `book` on POST and `return=1` covers the rest; in test mode only 3 callback retries exist (README).
+- **Disconnect (soft):**
+  1. The UI first lists `toBook` and `failed` bookings ("not recorded in Holded yet; record `failed` ones by hand").
+  2. One transaction sets `disconnectedAt` and deletes the `ACCT#` guard, so the merchant can connect again at once (new `connectionId`).
+  3. Delete the Holded webhook. Any error is logged and ignored: the webhook route answers 404 for a disconnected connection, and the next connect deletes the stale webhook.
+  4. A disconnected connection keeps its keys and rows. Its links show "Enlace no válido" on POST, its webhook route answers 404, its sessions get 401, and callbacks, `return=1` and the sweep still book. Its `toBook` and `failed` bookings stay visible in the new connection's config page under "Previous connection" (same `moneiAccountId`, through `connections.list`), with Retry. The UI tells the merchant to revoke the old MONEI key once nothing is left to book.
+  5. The sweep purges a disconnected connection after 30 days once it has no `toBook` or `failed` booking, and after 90 days in any case; from day 30 the "Previous connection" list shows the purge date. A purge deletes up to 500 items per run, the `CONN` item last.
+- **Holded key change:** the new key must pass the Holded checks (current connection excluded) and prove it belongs to the same Holded company: `GET /api/v2/webhooks/{webhookId}` → 200, or, when the webhook is missing, `getInvoice` on the newest invoice we hold a row for → 200 (no rows: accepted, there are no links to protect). Else it is refused. The merchant can then press Recreate with the new key. It sets `health.holdedKey: ok`. The webhook, its secret and the `connectionId` stay the same, so links keep working.
+- **Out of scope for v1:** sending the invoice email with the link (follow-up: `POST /invoices/{id}/send` with the link in `message`); printing the link on the invoice; refunds sent to Holded; fee entries; links for invoices approved before connect or while the webhook was disabled or missing; more than one Holded account per MONEI account; non-EUR invoices; a MONEI dashboard Integrations page; revoking MONEI keys for the merchant; Docker self-hosting.
+
+## Technical Details
+
+**Single table** `holded-monei-<stage>` (PK/SK, TTL on `expiresAt`):
+
+| Entity | PK | SK | Fields |
+| --- | --- | --- | --- |
+| Connection | `CONN#<connectionId>` | `CONN` | `moneiAccountId`, `mode`, `moneiKey` (enc), `holdedKey` (enc), `webhookId`, `webhookSecret` (enc), `treasuryId?`, `health {webhook, disabledAt?, holdedKey, checkedAt}`, `disconnectedAt?`, `createdAt` |
+| Account guard | `ACCT#<moneiAccountId>` | `CONN` | `connectionId` (unique; written in one transaction with the connection) |
+| Connect state | `STATE#<state>` | `STATE` | `holdedKey?` (enc, new connection), `connectionId?` (Reconnect), `mode`, `verifier`, `nonceHash`, `expiresAt` (10 min), as saleor `connectStates` |
+| Invoice | `CONN#<connectionId>` | `INV#<invoiceId>` | `documentNumber`, `language?`, `paymentId?`, `approvedAt` |
+| Payment | `CONN#<connectionId>` | `PAY#<paymentId>` | `invoiceId`, `createdAt` (the callback's proof that we made the payment) |
+| Booking | `CONN#<connectionId>` | `BOOK#<paymentId>` | `invoiceId`, `amount`, `method`, `paidAt`, `state` (`toBook`/`booked`/`failed`/`skipped`), `holdedStatus?`, `attempts`, `postedAt?`, `nextAttemptAt?` |
+| Lock | `LOCK#<connectionId>#<invoiceId>` | `LOCK` | as in saleor `db/locks.ts` |
+
+Two sparse GSIs, both created by `ensureLocalTable` and `serverless.yml`:
+- `conns` (PK `CONNS`, SK `connectionId`): on every Connection item.
+- `due` (PK `DUE#<connectionId>`, SK `nextAttemptAt#<paymentId>`): only on `toBook` bookings.
+
+**Money:** read with `X-Number-Format: dot` and `X-Decimals: 2`. `parseHoldedAmount` uses string math: `"1234.56"` → 123456, `"1.5"` → 150, `"121"` → 12100, `"-21.00"` → −2100; it refuses a comma, a thousands separator and more than 2 decimals. `formatHoldedAmount(123456)` → `"1234.56"`. EUR only.
+
+**Routes** (all under `/api/`):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/` and `/assets/*` | Config UI (S3 + CloudFront; `serveConfigUi` locally) |
+| POST | `/api/connect/start` | Holded checks, Connect state, nonce cookie, broker URL |
+| GET | `/api/connect/callback` | Connect with MONEI: new connection or Reconnect |
+| POST | `/api/connection` | Manual connect (`holdedKey`, `moneiKey`) |
+| POST, DELETE | `/api/session` | Sign in with a Holded key or a MONEI key; sign out |
+| GET, PUT, DELETE | `/api/connection` | Read (health, MONEI key check); update (Holded key, MONEI key, treasury); disconnect |
+| POST | `/api/connection/webhook` | Recreate a missing webhook |
+| GET | `/api/treasuries` | Treasury accounts for the picker |
+| GET | `/api/invoices` | 50 recent invoices with link and booking state, plus "Previous connection" bookings |
+| POST | `/api/bookings/{paymentId}/retry` | Set a `failed` booking back to `toBook` |
+| POST | `/api/webhooks/holded/{connectionId}` | Holded events |
+| GET, POST | `/api/pay/{token}` | Pay page; pay on POST |
+| POST | `/api/callbacks/monei/{connectionId}` | MONEI payment callback |
+| (schedule) | `sweep` | Every 15 minutes |
+
+**User-Agent:** `MONEI/Holded/<package version> (Node v<x>)`. The Holded client sends it too.
+
+**Holded quota per payment:** about 5 calls (invoice and contact read at pay, collections list and POST at booking, webhook-driven re-reads), plus at most 1 per 5 minutes for extra presses of "Pagar", about 30 a month per connection for the health check, and 1 per sign-in with a Holded key. Approving an invoice costs nothing. Shared with the merchant's other Holded integrations. Starter (500) fits about 80 payments a month; Growth is recommended.
+
+**Tuning values** (each a constant in one module):
+
+| Value | Where | Why |
+| --- | --- | --- |
+| 5 minutes | pay quota guard | Bounds the Holded reads a buyer (or anyone with the link) can cause by pressing "Pagar" again; after that the invoice may have changed. |
+| 2 minutes | booking quiet period after a POST | Longer than the Holded request deadline (8 s) plus the time Task 1 measures for a payment to show in `GET /payments`; Task 1 may raise it. |
+| 20 attempts, 15 min doubling to 6 h | booking backoff | About 3 days of retries for Holded outages; a month 429 or a Holded 401 spends none. |
+| 20 rows per connection, 15 minutes | sweep | 80 bookings per hour per connection, far above expected volume, inside the Lambda deadline. |
+| 10 minutes | Connect state | Time to finish the MONEI consent screen. |
+| 20 s / 6 s | Connect callback: exchange limit / minimum left for the webhook step | HTTP API stops a request at 30 s; the broker needs 9-15 s for a cold key create. |
+| 30 / 90 days | disconnect retention | MONEI payments expire after 7 days, so 30 days covers every late payment; 90 days bounds how long keys are stored. |
+| 500 items | purge batch | Fits one sweep run inside the Lambda deadline. |
+
+## What Goes Where
+
+- **Implementation Steps:** code, tests, CI and docs in this repo; the Connect client registration in `common`, `appsync-service`, `authorization-service`, `account-service`, `monei-node-sdk` and `dashboards`; the docs page in `docs` (each marked with `**Repo:**`).
+- **Post-Completion:** releases and deploys of those repos; CodeBuild, SSM and DNS setup; the dev and prod deploys; the smoke run with Connect; the MONEI-owned paid Holded plan; the Lion King pilot; making the repo public.
+
+## Implementation Steps
+
+### Task 1: Spike the open Holded API questions on the trial account
+
+**Preconditions (a person does these; exec stops when one is missing):**
+- Holded trial account: done 2026-12-10 (login `dn@monei.com`, password in 1Password, ends about 2026-12-24, number format already comma, API Tokens and Webhooks available).
+- `e2e/.env` (gitignored, mode 600) holds:
+  - `HOLDED_E2E_API_KEY`, a v2 API token with the scopes `sales:invoices.read|write`, `sales:invoicing-settings.read|write`, `contacts:contacts.read|write`, `accounting:payments.read|write`, `accounting:banks.read`, `developers:webhooks.read|write`, `developers:usage.read`;
+  - `HOLDED_NARROW_API_KEY` without `sales:invoices.write`, for the scope probe;
+  - `MONEI_TEST_API_KEY`.
+
+Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
+
+**Files:**
+- Create: `docs/holded-api-findings.md`
+- Create: `service/test/fixtures/holded/*.json` (sanitized real responses)
+
+- [ ] check that both keys answer `GET /api/v2/invoices?limit=1`; record `GET /api/v2/usage`, the rate-limit headers, and whether list and read calls count against the quota
+- [ ] scope probe: record status and body when a key lacks a scope, for a read and a write. With the narrow key, call `POST /invoices/000000000000000000000000/payments` and record whether Holded answers 403 (scope checked first) or 404
+- [ ] webhooks: record `GET /api/v2/webhooks/events`. Create a webhook to a cloudflared quick tunnel, then a second webhook for `invoice.*` to another URL, and record whether Holded answers 409. Check whether a second API key sees the first key's webhook in the list and through `GET /webhooks/{id}`, and whether revoking the key that created a webhook deletes or disables it. Record headers and bodies of `invoice.create`, `invoice.approve`, `invoice.update`, `invoice.delete` (for an invoice approved later and one approved at creation), and whether the body holds `language`. Record which events fire when a payment is recorded on an invoice by API, and when an invoice is cancelled. Settle the signed string (raw body or `<date>.<body>`) and the hex case. Record whether a redelivery keeps the same `x-holded-webhook-id` and date
+- [ ] check that `X-Number-Format: dot` and `X-Decimals: 2` turn the comma account's amounts into dot strings, with an invoice of 1,234.56; record the `language` values Holded uses
+- [ ] check `POST /invoices/{id}/payments`: a partial amount, then an amount above the pending balance (accepted or refused, with which status?); `status` and `payments_pending` after each; how fast the payment appears in `GET /api/v2/payments?document_id=`, and whether its `description` is exact (`·` included)
+- [ ] cleanup: can an approved invoice, its payments, a contact and a numbering series be deleted? Record each status (Verifactu may lock approved invoices)
+- [ ] write `docs/holded-api-findings.md` (question, answer, date) and save sanitized responses as fixtures (no personal data)
+- [ ] update this plan where a finding changes it (webhook events and visibility per key, the 409 message, the write probe, overpayment handling, the 2-minute quiet period, the language source, the Task 17 cleanup strategy)
+
+### Task 2: Register `holded` as a Connect client in common
+
+**Repo:** /home/dmitriy/Work/MONEI/common
+
+**Files:**
+- Modify: `src/models/ApiKeyModel.ts`, `src/graphql/appSync/schema.graphql`, `src/graphql/appSync/api.ts`
+
+- [ ] add `'holded'` to `API_KEY_INTEGRATIONS` and the lowercase value `holded` to the AppSync `ApiKeyIntegration` enum, following https://github.com/MONEI/common/pull/2763; no change in `src/authorization/catalogue.ts` and no new test row (the `.each` over `API_KEY_INTEGRATIONS` in `src/internals/apiKey.test.ts:95` covers the default scopes)
+- [ ] run the common tests; they must pass; open the PR (branch `feat/holded-connect-client`)
+
+### Task 3: Allow `holded` in appsync-service, the Connect broker and account-service
+
+**Preconditions:** a `@monei/common` release with Task 2. Without it these PRs cannot go green (`commonEnums.test.ts` and the `Record<ApiKeyIntegration, …>` type read the installed common): exec records ⚠️, skips this task and continues; it is redone once common is released.
+
+**Repo:** /home/dmitriy/Work/MONEI/appsync-service, /home/dmitriy/Work/MONEI/authorization-service, /home/dmitriy/Work/MONEI/account-service
+
+**Files:**
+- Modify (each repo): `package.json`, `pnpm-lock.yaml` (common bump)
+- Modify (appsync-service): `src/schema/apiKeys.graphql`
+- Modify (authorization-service): `src/broker/integrations.ts`, `src/broker/integrations.test.ts`
+
+- [ ] appsync-service: bump common; add lowercase `holded` to the enum, following https://github.com/MONEI/appsync-service/pull/1048; run its tests (`commonEnums.test.ts`); open the PR
+- [ ] authorization-service: bump common; add a `holded` entry to `CLIENTS` with name "Holded", callback `/api/connect/callback`, `moneiHosts: ['holded.monei.com', 'holded.monei-dev.com']`, as the saleor entry; add `{id: 'holded', name: 'Holded'}` to the "each common integration has its display name" test, and one row: a callback on `holded.monei.com` is refused for another client (`moneiHosts` is per client); open the PR
+- [ ] account-service: bump common; run its tests; open the PR
+
+### Task 4: Add `holded` to the node SDK and the dashboards key table
+
+**Repo:** /home/dmitriy/Work/MONEI/monei-node-sdk, then /home/dmitriy/Work/MONEI/dashboards
+
+**Files:**
+- Modify (node-sdk): `connect.ts` and its test
+- Modify (dashboards): `apps/dashboard/src/routes/-api-settings/scoped-api-keys-table.tsx` (label map); `apps/dashboard/src/api/generated.ts` (regenerated after the appsync-service deploy)
+
+- [ ] node-sdk: add `holded` to `CLIENTS` (so `ConnectClient` includes it) with callback `/api/connect/callback`; copy the saleor rows: a self-hosted `https://pay.example.com/api/connect/callback` is accepted, the same URL with `?x=1` gives `callbackPath`; open the PR
+- [ ] dashboards: add `[ApiKeyIntegration.HOLDED]: 'Holded'` (as `SALEOR` at line 27) to the label map once `generated.ts` has the value; run its typecheck and tests; open the PR (if the enum is not deployed yet, record ⚠️ and continue)
+
+### Task 5: Replace the draft with the saleor-monei scaffold
+
+**Files:**
+- Delete: `src/*`, `test/*`, `TESTING.md`, `.env.example` (draft), `docs/holded.md`
+- Create: `package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.nvmrc`, `tsconfig.base.json`, `vite.config.ts`, `service/package.json`, `service/tsconfig.json`, `service/src/{env,log,deadline}.ts`, `service/src/entries/{http,router}.ts`, `scripts/init-env.mjs`, `.env.example`, `Dockerfile`, `compose.yaml`, `Makefile`, `.github/workflows/ci.yaml`, `.github/CODEOWNERS`, `.gitignore`, `.dockerignore`
+- Create: `service/test/unit/env.test.ts`
+
+- [ ] delete the draft files; keep `LICENSE` (MIT)
+- [ ] copy the saleor tooling (pnpm 12, Node 26, TypeScript 7, vite-plus lint, vitest 5, zod, dynamodb-toolbox, nock) with name `holded-monei`, version `1.0.0`; drop every Saleor and storefront part. The root `typecheck` script covers `service` only; Tasks 14 and 17 add `service/ui` and `e2e`
+- [ ] `env.ts` (zod): `STAGE`, `PUBLIC_BASE_URL`, `MONEI_CONNECT_URL` (default the public broker), `AWS_REGION`, `DYNAMODB_ENDPOINT?`, `ENCRYPTION_KEY` (only with `STAGE=local`), `PORT`, `HOLDED_API_URL` (default `https://api.holded.com`, overridable only with `STAGE=local`)
+- [ ] `entries/http.ts`: `createNodeServer({env, router})` with no table or UI dependency yet (saleor's imports both; Tasks 6 and 16 add them), and a router that answers 404
+- [ ] `compose.yaml`, `Makefile` (`install`, `dev`, `lint`, `typecheck`, `test` with DynamoDB Local) and `ci.yaml` (lint, typecheck, unit + integration with a DynamoDB Local service, actions pinned by SHA, and a `workflow_call` trigger that declares the e2e secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_API_KEY`), as in saleor
+- [ ] write `env.test.ts`: `STAGE=local` without `ENCRYPTION_KEY` is refused; `HOLDED_API_URL` is refused outside `local`; a valid prod env parses
+- [ ] run `make install lint typecheck test`; they must pass
+
+### Task 6: Secrets, storage and locks
+
+**Files:**
+- Create: `service/src/crypto/secrets.ts`, `service/src/db/{table,conflicts,locks,connections,connectStates,invoices,payments,bookings}.ts`
+- Create: `service/test/unit/secrets.test.ts`, `service/test/integration/{localTable,repositories,locks}.ts|test.ts`
+
+- [ ] copy `table.ts`, `conflicts.ts`, `locks.ts`, `crypto/secrets.ts` and the Connect state repository (with `consume` once) from saleor (SSM `/holded-monei/<stage>/encryption-key`); extend `ensureLocalTable` with the `conns` and `due` GSIs; add `deriveKey(purpose)` (HKDF) for the link and session HMAC keys
+- [ ] `connections.ts`: `create` (connection + `ACCT#` guard in one conditional transaction), `get`, `getByAccount`, `list` (through `conns`), `update` (keys, treasury, webhook id and secret), `setHealth` (conditional on the Holded key ciphertext), `disconnect` (sets `disconnectedAt` and deletes the guard in one transaction), `purgeBatch(connectionId, 500)` (the `CONN` item last)
+- [ ] `invoices.ts` (`upsertFromWebhook` with owned fields only, `setLanguage`, `setCurrentPayment`, `listRecent`), `payments.ts` (`record`, `get`), `bookings.ts` (`markToBook` that only creates an absent row, `markSkipped` (row absent or not `booked`), `markPosted` (conditional: absent or older than 2 minutes), `markBooked`, `markRetry(nextAttemptAt, {spendAttempt})`, `markFailed(holdedStatus)`, `retry`, `listByState`, `listDue(connectionId, now, limit)`), each setting or removing the `due` key as in Technical Details
+- [ ] write integration tests:
+  - a second connection for the same MONEI account is refused; after `disconnect` a new connect succeeds and the old connection is still readable; after repeated `purgeBatch` calls over 1,200 items nothing of the connection is left, and the `CONN` item is still there until the last call
+  - `upsertFromWebhook` keeps an existing `paymentId` and `language`
+  - `setHealth` with an old key ciphertext after a key change writes nothing
+  - `markToBook` on a `booked`, `failed` or `skipped` row leaves it as it was; `markSkipped` on a `booked` row leaves it `booked`; `markSkipped` on a `toBook` row sets `skipped`
+  - `markPosted` succeeds once; a second claim within 2 minutes fails; a claim after 2 minutes succeeds
+  - `listDue` returns a new `toBook` row and only that connection's due rows; `booked`, `failed` and `skipped` rows are not returned
+  - copy saleor's lock tests (including "keeps a successor's lock when an earlier worker releases its expired lease")
+- [ ] write `secrets.test.ts`: decrypting with another key fails; a changed ciphertext fails
+- [ ] run tests; they must pass
+
+### Task 7: Money, link token, session cookie, page language and Holded signature
+
+**Files:**
+- Create: `service/src/{money,payLink,session,language}.ts`, `service/src/holded/signature.ts`
+- Create: `service/test/unit/{money,payLink,session,language,holdedSignature}.test.ts`
+
+- [ ] `money.ts`: `parseHoldedAmount` and `formatHoldedAmount`, as in Technical Details
+- [ ] `payLink.ts`: `createPayToken({connectionId, invoiceId})` and `readPayToken(token)` (HMAC-SHA256, derived key, base64url, constant-time compare); a malformed token returns `undefined`, never throws
+- [ ] `session.ts`: `createSessionCookie(connectionId)` returns the `Set-Cookie` value (HttpOnly, Secure, SameSite=Strict, Max-Age 43200); `readSessionCookie(header)` checks the HMAC and `exp`
+- [ ] `language.ts`: `pickPageLanguage({invoiceLanguage, acceptLanguage})` as in the Pages paragraph, using the Holded values Task 1 recorded
+- [ ] `holded/signature.ts`: `verifiesHoldedSignature({rawBody, date, header, secret})` for the form Task 1 proved; false for empty, wrong-length or missing-prefix values, never throws
+- [ ] write unit tests:
+  - money: `"121.00"` → 12100; `"1.5"` → 150; `"121"` → 12100; `"-21.00"` → −2100; refused: `"1234,56"`, `"1,234.56"`, `"1.005"`; 12100 → `"121.00"`; plus the 1,234.56 value from the Task 1 fixture
+  - token: round trip; a changed byte, a truncated token, non-base64 text and a bare `invoiceId` are refused
+  - session: round trip; the cookie string has HttpOnly, Secure, SameSite=Strict and Max-Age=43200; an expired cookie and a changed cookie are refused
+  - language: invoice `en` with `Accept-Language: fr` → `en`; invoice `de` with `Accept-Language: de-DE, pt;q=0.8` → `pt`; no invoice language and no header → `es`
+  - signature: the Task 1 fixture verifies; a changed body, a missing `sha256=`, an empty header and a wrong-length value fail; hex case follows the rule Task 1 proved
+- [ ] run tests; they must pass
+
+### Task 8: MONEI module
+
+**Files:**
+- Create: `service/src/monei/{client,userAgent,errors,credentials}.ts`
+- Create: `service/test/unit/userAgent.test.ts`, `service/test/integration/moneiClient.test.ts`
+
+- [ ] adapt the saleor `monei/` files: `buildMoneiUserAgent()` returns `MONEI/Holded/<version> (Node v<x>)`; keep the deadline and the error sanitizer; no callback signature code
+- [ ] expose `createPayment`, `getPayment`, `cancelPayment` (returns `{canceled: true}` or `{refused: status}` for a 4xx), `getAllowed`; a 401 or 403 is a typed `MoneiAuthError`; `credentials.ts` accepts only `pk_test_` and `pk_live_` keys
+- [ ] write a unit test: the User-Agent for version `1.0.0` on Node `26.1.0` is `MONEI/Holded/1.0.0 (Node v26.1.0)`
+- [ ] write `nock` integration tests: the User-Agent header reaches MONEI; a 400 keeps its status and message in the sanitized error; a cancel 400 returns `{refused: 400}`; a 401 gives `MoneiAuthError`
+- [ ] run tests; they must pass
+
+### Task 9: Holded client
+
+**Files:**
+- Create: `service/src/holded/{client,schemas}.ts`
+- Create: `service/test/integration/holdedClient.test.ts`
+
+- [ ] `createHoldedClient({apiKey, baseUrl, userAgent})` with `getInvoice`, `getContact`, `listInvoiceCollections` (all pages), `createInvoicePayment`, `listWebhooks` (all pages), `getWebhook`, `createWebhook`, `enableWebhook`, `deleteWebhook`, `listTreasuries`. Every request sends Bearer auth, `X-Number-Format: dot`, `X-Decimals: 2`, the User-Agent and a timeout
+- [ ] `schemas.ts`: zod schemas for the fields we read, built from the Task 1 fixtures. `HoldedError {status, kind, retryAt?}`: `monthLimit` (429 `month`; `retryAt` from `X-RateLimit-Reset`), `retryable` (every other 429, 5xx, timeout), `unauthorized` (401), `refused` (every other 4xx). A missing scope maps to an error that names the scope, if Task 1 found the body names it
+- [ ] write `nock` integration tests:
+  - `getInvoice` sends the number headers and the User-Agent, and parses the fixture to minor units and `language`
+  - kinds: 429 `month` → `monthLimit` with `retryAt` from the reset; 429 `minute` → `retryable`; a delayed reply → `retryable`; 401 → `unauthorized`; 422 → `refused`
+  - `listInvoiceCollections` follows `cursor` until `has_more` is false
+  - `createInvoicePayment` sends `amount: "121.00"`, `currency: "EUR"` and the description; with no treasury it leaves `treasury_id` out
+- [ ] run tests; they must pass
+
+### Task 10: Manual connect, session and connection API
+
+**Files:**
+- Create: `service/src/handlers/{session,connection,treasuries}.ts`, `service/src/connection/{holdedChecks,create,health}.ts`, `service/src/http/writeGuard.ts`
+- Modify: `service/src/entries/router.ts`
+- Create: `service/test/integration/{session,connection-api,auth,write-guard}.test.ts`
+
+- [ ] `writeGuard.ts`, for the routes listed in the Write guard paragraph
+- [ ] `holdedChecks.ts` (probes and the webhook rule, with an optional connection to exclude), `create.ts` (connection creation, shared with Task 15) and `health.ts` (the health check and the webhook recreate, shared with Task 14)
+- [ ] `POST /api/connection` (manual connect), `POST|DELETE /api/session`, `GET|PUT|DELETE /api/connection` (soft disconnect), `POST /api/connection/webhook`, `GET /api/treasuries`, as in the Solution Overview
+- [ ] write integration tests:
+  - `auth.test.ts`: one `.each` over every session route registered so far answers 401 without a session (later tasks add theirs); a valid cookie of a disconnected connection gets 401 on `GET` and `PUT /api/connection`
+  - `write-guard.test.ts` on `POST /api/session`, every bypass form once: a wrong Origin, `<PUBLIC_BASE_URL>.evil.test`, no Origin and `Origin: null` → 403; the exact Origin passes. Then one `.each` wiring row per other guarded route (wrong Origin → 403)
+  - manual connect: creates the connection, the guard and the webhook, and returns a working session cookie (`GET /api/connection` → 200); a `mk_` key is refused; a Holded key that fails a read or the write probe is refused with the scope named; a MONEI account that is already connected is refused with the "already connected" message and no webhook is created; ours for another active connection refuses; one with our URL for a disconnected or unknown connection is deleted; webhooks to a foreign URL, to `<host>.evil.test` and to our host with another path are left alone; a Holded 409 and 422 keep the connection with `health.webhook: missing`, sign the merchant in and show the reason
+  - session: a Holded key whose webhook list holds ours gives a cookie for that connection; a key whose list holds only a webhook of a disconnected or purged connection gets 401; a key of another Holded account whose webhook has our URL with the victim's `connectionId` but another `id` gets 401; a MONEI key that `getAllowed` refuses gets 401 and no `Set-Cookie`; a `pk_test_` key that MONEI reports live is refused; a valid MONEI key signs in and leaves the stored key unchanged
+  - `PUT /api/connection`: a `moneiKey` of the same account replaces the stored key; one of another account is refused; a Holded key that cannot see our webhook is refused; with the webhook missing, a key that reads our newest invoice is accepted and one that gets 404 on it is refused; an accepted Holded key keeps `connectionId` and `webhookId` (an earlier pay token still resolves) and sets `health.holdedKey: ok`
+  - `GET /api/connection`: the response holds neither key, nor `webhookSecret`, nor any ciphertext (copy saleor "keeps the full key and ciphertext out of the configuration list"); a `getAllowed` 401 shows the MONEI key warning; `GET /api/treasuries` returns the fixture's accounts
+  - recreate: on a connection with `health.webhook: missing`, `POST /api/connection/webhook` deletes a webhook with our URL and a wrong `id`, creates one to the same `connectionId`, stores the new id, sets `webhook: ok`, and the earlier pay token still resolves
+  - disconnect: makes no MONEI call; sets `disconnectedAt` and frees the account (a new connect succeeds); a webhook DELETE 503 still disconnects
+- [ ] run tests; they must pass
+
+### Task 11: Holded webhook route
+
+**Files:**
+- Create: `service/src/handlers/holdedWebhook.ts`
+- Modify: `service/src/entries/router.ts`
+- Create: `service/test/integration/holded-webhook.test.ts`
+
+- [ ] `POST /api/webhooks/holded/{connectionId}`: unknown or disconnected connection → 404; bad signature → 401; the approve upsert (Invoice rows paragraph, no Holded call); the stale-payment cancel (Invoice changes paragraph). A replay is harmless
+- [ ] write integration tests:
+  - the recorded approve fixture creates one invoice row with `documentNumber` (and `language` if the fixture has it) and makes no Holded call; an approved-at-creation `invoice.create` does too; a draft `invoice.create` writes no row
+  - stale cancel: a new pending amount cancels the PENDING payment; the same amount leaves it; a cancelled invoice cancels it; a re-read 404 cancels it; a cancel 400 with the payment still PENDING answers 200; an invoice without a current payment makes no Holded call
+  - a held lock and a Holded 503 on the re-read both answer 503
+  - a bad signature gets 401 and writes nothing; a disconnected connection gets 404
+- [ ] run tests; they must pass
+
+### Task 12: Booking and MONEI callback
+
+**Files:**
+- Create: `service/src/booking/{book,madridDate}.ts`, `service/src/handlers/{moneiCallback,bookings}.ts`
+- Modify: `service/src/entries/router.ts`
+- Create: `service/test/unit/madridDate.test.ts`, `service/test/integration/{callback,booking}.test.ts`
+
+- [ ] `madridDate.ts` `toMadridDate(unixSeconds)`; `book.ts` `bookPayment` (caller holds the lock), as in the Solution Overview; match the payment id in the Task 1 `GET /payments` fixture
+- [ ] `POST /api/callbacks/monei/{connectionId}` and `POST /api/bookings/{paymentId}/retry` (session), as in the Solution Overview
+- [ ] write unit tests: `toMadridDate(1796945400)` (2026-12-10T23:30:00Z) is `2026-12-11`; `toMadridDate(1783722600)` (2026-07-10T22:30:00Z) is `2026-07-11`
+- [ ] write `nock` integration tests:
+  - the booking POST has the connection's `treasury_id` and the Madrid date of `paidAt`: for a SUCCEEDED payment whose `createdAt` and `updatedAt` fall on different days, the `updatedAt` day; for a payment first seen as PAID_OUT, the `createdAt` day
+  - the same callback twice gives one Holded POST
+  - a replayed callback for a payment whose booking is `failed` leaves it `failed` and makes no Holded call
+  - a callback body that says SUCCEEDED while the fetch says PENDING writes no `toBook` row
+  - callback while the invoice lock is held: 200, a `toBook` row exists, and a later `bookPayment` makes one Holded POST
+  - a failed marker write answers 500
+  - lost response in test mode: Holded stores the payment (`MONEI TEST <id> · card`) but the response times out; a retry after 2 minutes finds it and makes no second POST; a retry before 2 minutes makes no Holded call
+  - lost POST: the POST times out and Holded never stored it; a retry after 2 minutes does not find it and POSTs once
+  - an unknown payment id (no `PAY#` row) gets 401 with no MONEI fetch
+  - a replayed callback for a `toBook` row that is not yet due makes no Holded call
+  - a MONEI 401 on a disconnected connection logs at warning level, not critical
+  - ignored with 204 and no booking: a fetch 404; a payment whose `accountId` differs; a payment whose `orderId` names no invoice row of this connection; an unknown `connectionId` (no MONEI fetch)
+  - a MONEI fetch 500 or 401 answers 502
+  - a callback for a replaced payment (A, after B was created) is still booked
+  - a `PARTIALLY_REFUNDED` payment of 12100 with 2100 refunded books `"121.00"`
+  - through the callback route: a Holded `retryable` failure answers 200 and keeps `toBook` with `nextAttemptAt` 15 minutes later; a month 429 keeps `toBook` until the reset without spending an attempt; a Holded 401 keeps `toBook` 6 h without spending an attempt and sets `health.holdedKey: invalid`, and a later successful booking sets it back to `ok`; the 20th retryable failure sets `failed` and logs at critical level; a 403 sets `failed` at once, and the retry route sets `toBook` again
+  - `bookPayment` on a `failed` row makes no Holded call
+  - a `toBook` row (left by a Holded 429) whose payment is then refunded becomes `skipped` with no Holded POST
+  - a callback for a disconnected connection is still booked
+- [ ] add the retry route to `auth.test.ts` and `write-guard.test.ts`
+- [ ] run tests; they must pass
+
+### Task 13: Pay decision, pay page and pay route
+
+**Files:**
+- Create: `service/src/pay/{decide,pages,messages}.ts`, `service/src/handlers/pay.ts`
+- Modify: `service/src/entries/router.ts`
+- Create: `service/test/unit/decidePayAction.test.ts`, `service/test/integration/pay.test.ts`
+
+- [ ] `decide.ts`: `decidePayAction({invoice?, payment, booking, now})` (no `invoice` when step 2 skipped the Holded read) returns the actions in the Solution Overview, in the stated order
+- [ ] `messages.ts` (texts in `es`, `ca`, `en`, `fr`, `pt`) and `pages.ts` (escaped pages: the pay page with a "Pagar" button (POST), "Nada pendiente", "Contacta con el comercio", "Pago en curso", "Enlace no válido", "Gracias", "No disponible")
+- [ ] `GET` and `POST /api/pay/{token}`, as in the Solution Overview (steps 1–7, return URLs)
+- [ ] write unit tests for `decidePayAction`, one case per branch: SUCCEEDED, PAID_OUT and PARTIALLY_REFUNDED not booked (→ `book`); SUCCEEDED not booked on a completed invoice (→ `book`, order check); SUCCEEDED with a `failed` booking and with a `toBook` row not yet due (→ `paid`); REFUNDED not booked with an amount pending (→ `contactMerchant`); draft; cancelled with a PENDING payment (→ `cancelOnly`); pending 0; non-EUR (→ `contactMerchant`); no payment; PENDING same amount (→ `reuse`); PENDING created 4 minutes ago with no invoice read (→ `reuse`); PENDING other amount (→ `replace`); PENDING_PROCESSING; FAILED, CANCELED and EXPIRED (→ `create`); SUCCEEDED booked with an amount still pending (→ `contactMerchant`)
+- [ ] write `nock` integration tests:
+  - GET makes no MONEI or Holded call, and renders in the invoice row's language (`en`: "Pay"); a bad token renders "Enlace no válido" in the `Accept-Language` choice (`fr`)
+  - the POST is a real HTML form (`application/x-www-form-urlencoded`, no Origin)
+  - first POST on an `en` invoice reads the contact, writes a `PAY#` row and creates one payment with `orderId` = invoice id, `autoRecover: false`, amount 12100, description `Invoice <number>`, `callbackUrl` with the connection id, and `completeUrl`/`failUrl`/`cancelUrl` built from the token; the redirect is `redirectUrl` with `locale=en`, and a `redirectUrl` that already has a query keeps it
+  - a contact with an invalid email is created without `customer.email`; a name that fails the XSS check, without `customer.name`
+  - a second POST within 5 minutes reuses the PENDING payment with no Holded call and no create, and its redirect also has `locale`; a POST after 5 minutes reads Holded and, with the same pending amount, reuses it
+  - a SUCCEEDED payment with a `failed` booking shows "Gracias" with no Holded call
+  - after the amount changes, the old payment is cancelled before the create
+  - a cancel 400 with the payment still PENDING shows "Pago en curso" and makes no create; a cancel 400 with the payment now EXPIRED creates a new one
+  - a create 400 for a duplicate `orderId` shows "Contacta con el comercio"; a create 400 with another message shows "No disponible"
+  - a MONEI 401 shows "No disponible"; a Holded 503 shows "No disponible"; a Holded 404 cancels the PENDING payment and shows "Nada pendiente"
+  - two parallel POSTs give one create
+  - a SUCCEEDED, unbooked payment gives one Holded POST, then "Gracias"
+  - `return=1` with a SUCCEEDED, unbooked payment books it once and shows "Gracias"; with a `failed` booking shows "Gracias" with no Holded call; with PENDING_PROCESSING shows "Pago en curso" with no Holded call; on a disconnected connection with a SUCCEEDED payment shows "Gracias"
+  - a disconnected connection's POST shows "Enlace no válido" and creates nothing
+  - a `documentNumber` with `<script>` is escaped on the pay page
+- [ ] run tests; they must pass
+
+### Task 14: Sweep, config UI and invoices API
+
+**Files:**
+- Create: `service/src/handlers/{sweep,invoices}.ts`, `service/ui/{index.html,main.tsx,style.css,vite.config.ts,tsconfig.json}`
+- Modify: `service/src/entries/router.ts`, `service/package.json` (UI dependencies), `pnpm-lock.yaml`, `package.json` (typecheck adds `service/ui`)
+- Create: `service/test/integration/{sweep,invoices-api}.test.ts`
+
+- [ ] `runSweep(now)`, as in the Solution Overview (due bookings per connection, daily health, purges)
+- [ ] UI (saleor style): sign in (Holded key, or MONEI key); new connection (Holded key, Live or Test, then Connect with MONEI, or "use an API key"); treasury picker; MONEI key replace; test-mode banner; warnings for the MONEI key check, `health.webhook` (disabled, missing with "Recreate webhook") and `health.holdedKey`; invoices list with Copy link and booking state ("waiting for the Holded quota reset" on such rows); "Needs attention" with Retry for `failed`; "Previous connection" bookings with their purge date; Disconnect (shows the unbooked list first, then the revoke-key hint). Until Task 15 the Connect buttons are hidden
+- [ ] `GET /api/invoices`: our rows only, no MONEI or Holded call
+- [ ] write integration tests:
+  - sweep: a due `toBook` row is booked; a row not yet due is skipped; connection B's due row is booked while connection A has 30 due rows; a disconnected connection's due row is still booked; a connection checked less than a day ago makes no webhook call; a disabled webhook is enabled; a webhook 404 sets `health.webhook: missing`; a 401 sets `health.holdedKey: invalid`; a 200 on a connection marked `invalid` and `missing` sets both back to `ok`; disconnected 29 days ago → not purged; 31 days with no unbooked rows → purged; 31 days with a `failed` booking → not purged; 91 days with a `failed` booking → purged
+  - invoices: another connection's invoices never appear; `failed` bookings are listed with `holdedStatus`; a disconnected connection's `failed` booking of the same MONEI account appears under "Previous connection" and its Retry works
+- [ ] add `GET /api/invoices` to `auth.test.ts`
+- [ ] run tests; they must pass
+
+### Task 15: Connect with MONEI
+
+**Preconditions:** a `@monei-js/node-sdk` release with the `holded` client (Task 4) is published. Exec stops here when it is missing and goes on with Task 16; this task resumes once the release exists. v1 does not ship without it (Task 21).
+
+**Files:**
+- Create: `service/src/connect/{callback,messages,page,service,start}.ts` (adapted from saleor, without `begin.ts`)
+- Modify: `service/src/entries/router.ts`, `service/package.json`, `pnpm-lock.yaml`, `service/ui/main.tsx` (show the Connect buttons)
+- Create: `service/test/integration/connect.test.ts`
+
+- [ ] `POST /api/connect/start`, as in the Connect flow: Holded checks for a new connection, Connect state with `mode` and `holdedKey` or `connectionId`, the nonce cookie on this response, the broker URL in the body
+- [ ] `GET /api/connect/callback`, as in the Connect flow: nonce, consume once, exchange, the chosen mode's offer only, new connection through `connection/create.ts` or Reconnect through `STATE#.connectionId`, the 20 s exchange limit and the 6 s webhook rule
+- [ ] write integration tests, copying the saleor `connect.test.ts` cases that apply (expired state, reused state, missing or wrong nonce, broker error, "exchanges the code only once when two callbacks arrive concurrently"), plus:
+  - start sets `__Host-holded-connect-<state>` with `SameSite=Lax`; two open states (two starts) both finish, each callback using and clearing only its own cookie; a Holded key that fails the checks never reaches the broker; Reconnect start without a session gets 401
+  - a callback without the nonce cookie (the state link opened in another browser) is refused and saves nothing
+  - new connect with mode `live`: an offer with both modes stores only the live key; an offer with live `not_approved` and a test key shows the `not_approved` page and saves nothing; both refused saves nothing; an already connected MONEI account shows the "already connected" message with the revoke hint and creates no webhook; an exchange that takes 18 s still saves the connection, with `health.webhook: missing` and the Recreate offer
+  - Reconnect: the callback request carries only the nonce cookie and still replaces the key of `STATE#.connectionId`; an offer for another `accountId` is refused; a disconnected connection is refused; an offer only for the other mode leaves the key unchanged
+- [ ] add the Connect start route to `write-guard.test.ts`
+- [ ] run tests; they must pass
+
+### Task 16: Lambda and Node entries, deploy config
+
+**Files:**
+- Create: `service/src/entries/{lambda,node,serveConfigUi}.ts`, `service/serverless.yml`, `buildspec.yml`
+- Modify: `service/src/entries/{router,http}.ts`
+- Create: `service/test/integration/lambda-entry.test.ts`
+
+- [ ] the Lambda entry handles API Gateway events and the `sweep` schedule; the Node entry (local dev and e2e) serves the router and the built UI and runs `runSweep` every 15 minutes
+- [ ] `serverless.yml` (osls), copied from saleor: table with the `conns` and `due` GSIs and TTL; `http` and `sweep` functions; CloudFront with `/api/*` → API; SSM `/holded-monei/<stage>/{domain,certificate-arn,public-base-url,alarm-topic-arn,connect-url}`; saleor's `CriticalAlarm` on `level: critical` logs; saleor's throttle on the MONEI callback route; IAM for the table, `<tableArn>/index/*` and the SSM key only
+- [ ] `buildspec.yml` as in saleor: lint, typecheck, unit tests, deploy for `STAGE=dev|prod`, UI sync to S3, CloudFront invalidation
+- [ ] write `lambda-entry.test.ts`: an API Gateway v2 event with a base64 body reaches the Holded webhook route with the raw bytes intact (the signature verifies); a schedule event runs the sweep
+- [ ] run tests; they must pass
+
+### Task 17: E2E harness
+
+**Files:**
+- Create: `e2e/{package.json,playwright.config.ts,tsconfig.json,.env.example}`, `e2e/scripts/{compose,start,stop,tunnel,seed,scan-logs}.ts`, `e2e/test/{scan-logs,tunnel}.test.ts`, `e2e/specs/support/*`, `e2e/specs/smoke-remote.spec.ts`, `.github/workflows/e2e.yaml`
+- Modify: `compose.yaml`, `Makefile`, `.github/workflows/ci.yaml`, `package.json` (typecheck adds `e2e`), `vite.config.ts` (tests include `e2e/test/**`), `pnpm-lock.yaml`
+
+- [ ] copy the saleor e2e harness without the Saleor parts: the app in compose, one cloudflared quick tunnel, `make e2e`, `e2e-start`, `e2e-run`, `e2e-stop`, `smoke-remote`, and `smoke-remote.spec.ts` (connect, approve, pay by card, check the Holded collection, disconnect)
+- [ ] `scan-logs.ts` scans for the MONEI test key, `HOLDED_E2E_API_KEY`, `whsec_` secrets and the tunnel hosts, in logs and trace zips; test: a trace zip that holds the Holded key fails the scan
+- [ ] `seed.ts` creates a numbering series `E2E-<run id>` and a contact with the placeholder email `e2e+<run id>@example.com`. `stop.ts` deletes what the run created, using Task 1's cleanup finding. Every run first deletes all webhooks on the dedicated e2e Holded account
+- [ ] `e2e.yaml`: weekly, `workflow_dispatch`, and `workflow_call` from `ci.yaml`, where a changed-files step skips PRs that touch only `docs/**` and `*.md`; same-repo PRs only; `max-parallel: 1`, a concurrency group; secrets `MONEI_TEST_API_KEY`, `HOLDED_E2E_API_KEY`; the log scan; trace upload on failure
+- [ ] check that `make e2e-start` and `make e2e-stop` start the stack, open the tunnel, seed and clean up
+
+### Task 18: E2E specs
+
+**Preconditions:** the Holded account from Task 1 is still active.
+
+**Files:**
+- Create: `e2e/specs/{connect,pay-card,partial-and-change}.spec.ts`
+
+- [ ] `connect.spec.ts`: connect with the Holded key and the MONEI test key ("use an API key"); the webhook exists in `GET /api/v2/webhooks`; sign out, sign in with the Holded key; the Connect with MONEI and Reconnect buttons reach a stub broker page (`context.route(...).fulfill`, as saleor `connect.spec.ts`) with the `holded` client and the callback URL; disconnect removes the webhook
+- [ ] `pay-card.spec.ts` (browser locale `es-ES`, so the English checks fail if the invoice language is ignored): create and approve a 121.00 invoice with language `en` by API; it appears in the UI list; copy its link; the pay page is in English; press Pay, go back, press Pay again: the same MONEI payment opens, and the MONEI page is in English; pay with a declined test card, return to the pay page, press Pay, pay with a successful card; the buyer lands on the English "Thank you" page; Holded shows `status: completed` and one collection with `MONEI TEST <id> · card`; opening the link again and pressing Pay shows the "nothing pending" page
+- [ ] `partial-and-change.spec.ts`: open the link and press Pagar (payment A); record 21.00 in Holded by API; payment A becomes CANCELED in MONEI; press Pagar again: the MONEI page shows 100.00; pay with the return navigation blocked (`page.route(...).abort()`, as saleor `completeHostedCardByCallback`); poll Holded until `completed`, which proves booking by callback alone
+- [ ] run `make e2e`; all specs must pass
+- [ ] run `make smoke-remote E2E_APP_URL=<tunnel origin>` against the local stack; it must pass
+
+### Task 19: Release workflow
+
+**Files:**
+- Create: `.github/workflows/publish.yml`, `scripts/check-release-tag.mjs`, `CHANGELOG.md`
+
+- [ ] `check-release-tag.mjs`: fails unless tag `v<version>` matches `package.json` and `service/package.json`, and `CHANGELOG.md` has a section for the version
+- [ ] `publish.yml` on a published GitHub release: run the tag check, then call `ci.yaml` (`workflow_call`, `secrets: inherit`). Deploys stay in CodeBuild
+- [ ] `CHANGELOG.md` starts at 1.0.0 with "Rewrite"
+- [ ] run `node scripts/check-release-tag.mjs v1.0.0` (passes) and `v1.0.1` (fails)
+
+### Task 20: Docs page on docs.monei.com
+
+**Repo:** /home/dmitriy/Work/MONEI/docs (branch `docs/holded-connector` from `master`)
+
+**Files:**
+- Create: `docs/accounting/holded.mdx`, `i18n/es/docusaurus-plugin-content-docs-docs/current/accounting/holded.mdx`
+- Modify: `docs/changelog.mdx`, `i18n/es/docusaurus-plugin-content-docs-docs/current/changelog.mdx`, `sidebars.ts` (add `'accounting/holded'`)
+
+- [ ] write the page like `accounting/odoo.mdx`: what it does; before you begin (a Holded plan with API access, so not Light, Growth recommended; the merchant key scopes `sales:invoices.read|write`, `contacts:contacts.read`, `accounting:payments.read`, `accounting:banks.read`, `developers:webhooks.read|write`); connect (Connect with MONEI or an API key, Live or Test); send the link (Copy link into your email or message); what is recorded in Holded; test mode; limits; revoke old keys after Reconnect or disconnect
+- [ ] add the Spanish page and a changelog bullet in both languages
+- [ ] run the docs build; it must pass; curl every docs.monei.com link in the page
+
+### Task 21: Verify acceptance criteria
+
+- [ ] Task 15 (Connect with MONEI) is done: v1 does not ship without it
+- [ ] every route in Technical Details is covered by an integration test or an e2e spec
+- [ ] each draft defect in the Overview is covered by a test: comma format (Task 7, Task 9), link reaches the buyer (Task 13 GET page and Copy link in Task 18), double booking (Task 12 lost response, `markPosted`), stale open payment (Task 11 and Task 13 cancels, Task 18 partial-and-change), single tenant (Task 6 guard, Task 14 isolation)
+- [ ] run the full suite: `make lint typecheck test`
+- [ ] run `make e2e` against the Holded account and the MONEI test API
+
+### Task 22: Update documentation
+
+- [ ] `README.md` in the saleor style: overview, deploy (MONEI-hosted, or your own AWS stack), connect, take payments (Copy link), how a payment is recorded in Holded, and **Limits**: test payments are recorded as collections; test-mode callbacks retry only 3 times; no email sent by the connector; the MONEI payment page follows the invoice language only on the standard MONEI domain; no refunds to Holded; EUR only; one Holded account per MONEI account; no links for invoices approved before connect or while the webhook was disabled or missing; Holded quota shared with other integrations (about 5 calls per payment); once a payment succeeds (even if refunded), a remaining amount cannot be paid by link; Reconnect keeps links working, but disconnect and a new connect make links already sent invalid; revoke old MONEI keys in MONEI after Reconnect, disconnect or a refused Connect (20 active keys block every Connect plugin of the account); keys of a disconnected connection are kept up to 90 days
+- [ ] `CONTRIBUTING.md`: develop, test, e2e (secrets, Holded account, quota budget), smoke, release
+
+## Post-Completion
+
+*Items that need people or outside systems. No checkboxes.*
+
+**Connect with MONEI releases** (order matters)
+- Release `common` (Task 2). Then do Task 3 (common bumps in appsync-service, authorization-service and account-service) and release those three; release `monei-node-sdk` (Task 4; Task 15 waits for it); after the appsync-service deploy, regenerate the dashboards API types, finish Task 4 there and release `dashboards`.
+- Connect on the dev stage needs the dev broker deploy; Connect on prod needs all of the above in prod.
+
+**Accounts and access**
+- The MONEI-owned paid Holded plan (Growth, about €34/month, 2,000 calls/month) replaces the trial for CI e2e before the trial ends (about 2026-12-24). Repo secrets: `HOLDED_E2E_API_KEY` and `MONEI_TEST_API_KEY`; until both exist, the e2e job fails on PRs.
+- The final pilot runs on the Lion King Holded account (access from Jose Luis, per the card). Delete test invoices and payments afterwards.
+- Tell Alex about any Holded developer, partner or marketplace registration (card checklist).
+
+**Deploy and smoke**
+- Create the CodeBuild projects for dev and prod (`/maintenance:setup-codebuild`), the SSM parameters `/holded-monei/<stage>/*`, the encryption key, the domains `holded.monei-dev.com` and `holded.monei.com` and their ACM certificates.
+- After the first dev deploy, run `make smoke-remote E2E_APP_URL=<dev origin>`. Then connect once with Connect with MONEI on dev (Test mode), pay one test invoice, and check that it is booked in Holded and that the charge has `traceDetails.source` `MONEI/Holded` (OpenSearch or admin). Revoke the Connect test key afterwards.
+- Release by GitHub release (Task 19), then deploy prod through CodeBuild.
+
+**Publishing**
+- Make the repo public only after a green e2e run against Holded (card).
+- Merge and publish the docs page and the changelog bullet.
+
+**Follow-up**
+- Send the invoice email with the link (`POST /invoices/{id}/send`, link in `message`), once v1 is live.
+- Ask the platform team for a way to revoke a Connect key from the integration (Reconnect, disconnect and refused Connect runs each leave a key the merchant must revoke by hand; 20 active keys block every Connect plugin of the account).
