@@ -264,8 +264,8 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Modify (node-sdk): `connect.ts` and its test
 - Modify (dashboards): `apps/dashboard/src/routes/-api-settings/scoped-api-keys-table.tsx` (label map); `apps/dashboard/src/api/generated.ts` (regenerated after the appsync-service deploy)
 
-- [ ] node-sdk: add `holded` to `CLIENTS` (so `ConnectClient` includes it) with callback `/api/connect/callback`; copy the saleor rows: a self-hosted `https://pay.example.com/api/connect/callback` is accepted, the same URL with `?x=1` gives `callbackPath`; open the PR
-- [ ] dashboards: add `[ApiKeyIntegration.HOLDED]: 'Holded'` (as `SALEOR` at line 27) to the label map once `generated.ts` has the value; run its typecheck and tests; open the PR (if the enum is not deployed yet, record ⚠️ and continue)
+- [x] node-sdk: add `holded` to `CLIENTS` (so `ConnectClient` includes it) with callback `/api/connect/callback`; copy the saleor rows: a self-hosted `https://pay.example.com/api/connect/callback` is accepted, the same URL with `?x=1` gives `callbackPath`; open the PR: https://github.com/MONEI/monei-node-sdk/pull/33
+- [ ] dashboards: add `[ApiKeyIntegration.HOLDED]: 'Holded'` (as `SALEOR` at line 27) to the label map once `generated.ts` has the value; run its typecheck and tests; open the PR (if the enum is not deployed yet, record ⚠️ and continue) ⚠️ waits for appsync-service deploy (Task 3)
 
 ### Task 5: Replace the draft with the saleor-monei scaffold
 
