@@ -159,6 +159,8 @@ Trello: https://trello.com/c/KX6z66YD
 Two sparse GSIs, both created by `ensureLocalTable` and `serverless.yml`:
 - `conns` (PK `CONNS`, SK `connectionId`): on every Connection item.
 - `due` (PK `DUE#<connectionId>`, SK `nextAttemptAt#<paymentId>`): only on `toBook` bookings.
+- ➕ Attribute names (Task 6): `conns` = `connsPK` (always `CONNS`) / `connectionId`; `due` = `duePK` / `dueSK`, where `dueSK` is `nextAttemptAt` zero-padded to 16 digits, `#`, the payment id. Both projections are `ALL`. Leaving `toBook` removes `nextAttemptAt`, `duePK` and `dueSK`.
+- ➕ Time unit (Task 6): every stored time (`createdAt`, `approvedAt`, `readAt`, `checkedAt`, `disabledAt`, `disconnectedAt`, `paidAt`, `postedAt`, `nextAttemptAt`) is epoch milliseconds; only the TTL `expiresAt` is epoch seconds. Amounts are cents.
 
 **Money:** read with `X-Number-Format: dot` and `X-Decimals: 2`. `parseHoldedAmount` uses string math: `"1234.56"` → 123456, `"1.5"` → 150, `"121"` → 12100, `"-21.00"` → −2100; it refuses a comma, a thousands separator and more than 2 decimals. `formatHoldedAmount(123456)` → `"1234.56"`. EUR only.
 
@@ -288,10 +290,10 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/src/crypto/secrets.ts`, `service/src/db/{table,conflicts,locks,connections,connectStates,invoices,payments,bookings}.ts`
 - Create: `service/test/unit/secrets.test.ts`, `service/test/integration/{localTable,repositories,locks}.ts|test.ts`
 
-- [ ] copy `table.ts`, `conflicts.ts`, `locks.ts`, `crypto/secrets.ts` and the Connect state repository (with `consume` once) from saleor (SSM `/holded-monei/<stage>/encryption-key`); extend `ensureLocalTable` with the `conns` and `due` GSIs; add `deriveKey(purpose)` (HKDF) for the link and session HMAC keys
-- [ ] `connections.ts`: `create` (connection + `ACCT#` guard in one conditional transaction), `get`, `getByAccount`, `list` (through `conns`), `update` (keys, treasury, webhook id and secret), `setHealth` (conditional on the Holded key ciphertext), `disconnect` (sets `disconnectedAt` and deletes the guard in one transaction), `purgeBatch(connectionId, 500)` (the `CONN` item last)
-- [ ] `invoices.ts` (`upsertFromWebhook` with owned fields only, `setHoldedRead` (cache and `language`), `setCurrentPayment`, `listRecent`), `payments.ts` (`record`, `get`), `bookings.ts` (`markToBook` that only creates an absent row, `markSkipped` (row absent or not `booked`), `markPosted` (conditional: absent or older than 2 minutes), `markBooked`, `markRetry(nextAttemptAt, {spendAttempt})`, `markFailed(holdedStatus)`, `retry`, `listByState`, `listDue(connectionId, now, limit)`), each setting or removing the `due` key as in Technical Details
-- [ ] write integration tests:
+- [x] copy `table.ts`, `conflicts.ts`, `locks.ts`, `crypto/secrets.ts` and the Connect state repository (with `consume` once) from saleor (SSM `/holded-monei/<stage>/encryption-key`); extend `ensureLocalTable` with the `conns` and `due` GSIs; add `deriveKey(purpose)` (HKDF) for the link and session HMAC keys
+- [x] `connections.ts`: `create` (connection + `ACCT#` guard in one conditional transaction), `get`, `getByAccount`, `list` (through `conns`), `update` (keys, treasury, webhook id and secret), `setHealth` (conditional on the Holded key ciphertext), `disconnect` (sets `disconnectedAt` and deletes the guard in one transaction), `purgeBatch(connectionId, 500)` (the `CONN` item last)
+- [x] `invoices.ts` (`upsertFromWebhook` with owned fields only, `setHoldedRead` (cache and `language`), `setCurrentPayment`, `listRecent`), `payments.ts` (`record`, `get`), `bookings.ts` (`markToBook` that only creates an absent row, `markSkipped` (row absent or not `booked`), `markPosted` (conditional: absent or older than 2 minutes), `markBooked`, `markRetry(nextAttemptAt, {spendAttempt})`, `markFailed(holdedStatus)`, `retry`, `listByState`, `listDue(connectionId, now, limit)`), each setting or removing the `due` key as in Technical Details
+- [x] write integration tests (`markToBook` is checked on a `failed` row only: one condition covers every existing row, and `failed` is the state a replay must not re-arm):
   - a second connection for the same MONEI account is refused; after `disconnect` a new connect succeeds and the old connection is still readable; after repeated `purgeBatch` calls over 1,200 items nothing of the connection is left, and the `CONN` item is still there until the last call
   - `upsertFromWebhook` keeps an existing `paymentId` and `language`
   - `setHealth` with an old key ciphertext after a key change writes nothing
@@ -299,8 +301,8 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
   - `markPosted` succeeds once; a second claim within 2 minutes fails; a claim after 2 minutes succeeds
   - `listDue` returns a new `toBook` row and only that connection's due rows; `booked`, `failed` and `skipped` rows are not returned
   - copy saleor's lock tests (including "keeps a successor's lock when an earlier worker releases its expired lease")
-- [ ] write `secrets.test.ts`: decrypting with another key fails; a changed ciphertext fails
-- [ ] run tests; they must pass
+- [x] write `secrets.test.ts`: decrypting with another key fails; a changed ciphertext fails; ➕ the derived link and session keys of a fixed key are pinned (a changed derivation would break every link already sent)
+- [x] run tests; they must pass
 
 ### Task 7: Money, link token, session cookie, page language and Holded signature
 
@@ -393,6 +395,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Modify: `service/src/entries/router.ts`
 - Create: `service/test/unit/madridDate.test.ts`, `service/test/integration/{callback,booking}.test.ts`
 
+- ➕ `bookings.markPosted` claims only a `toBook` row: `bookPayment` on a missing row calls `markToBook` first. `paidAt` is stored in epoch ms (Task 6): write MONEI's Unix seconds × 1000 and pass `paidAt / 1000` to `toMadridDate`. Locks are `locks.take(connectionId, invoiceId)`.
 - [ ] `madridDate.ts` `toMadridDate(unixSeconds)`; `book.ts` `bookPayment` (caller holds the lock), as in the Solution Overview: find an earlier POST by the invoice's `payments_detail` ids against `knownPaymentIds` (Task 1: no searchable description)
 - [ ] `POST /api/callbacks/monei/{connectionId}` and `POST /api/bookings/{paymentId}/retry` (session), as in the Solution Overview
 - [ ] write unit tests: `toMadridDate(1796945400)` (2026-12-10T23:30:00Z) is `2026-12-11`; `toMadridDate(1783722600)` (2026-07-10T22:30:00Z) is `2026-07-11`
@@ -492,6 +495,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/test/integration/lambda-entry.test.ts`
 
 - [ ] the Lambda entry handles API Gateway events and the `sweep` schedule; the Node entry (local dev and e2e) serves the router and the built UI and runs `runSweep` every 15 minutes
+- ➕ the GSI attribute names, key format and projection in `serverless.yml` must match `service/src/db/table.ts` (see Technical Details)
 - [ ] `serverless.yml` (osls), copied from saleor: table with the `conns` and `due` GSIs and TTL; `http`, `connect` (copied from saleor, timeout 40 s; HTTP API still stops the request at 30 s, which the 20 s exchange limit respects) and `sweep` functions; CloudFront with `/api/*` → API; SSM `/holded-monei/<stage>/{domain,certificate-arn,public-base-url,alarm-topic-arn,connect-url}`; saleor's `CriticalAlarm` on `level: critical` logs; saleor's throttle on the MONEI callback route; IAM for the table, `<tableArn>/index/*` and the SSM key only
 - [ ] `buildspec.yml` as in saleor: lint, typecheck, unit tests, deploy for `STAGE=dev|prod`, UI sync to S3, CloudFront invalidation
 - [ ] write `lambda-entry.test.ts`: an API Gateway v2 event with a base64 body reaches the Holded webhook route with the raw bytes intact (the signature verifies); a schedule event runs the sweep
