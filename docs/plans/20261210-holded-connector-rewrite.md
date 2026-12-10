@@ -210,8 +210,8 @@ Two sparse GSIs, both created by `ensureLocalTable` and `serverless.yml`:
 **Preconditions (a person does these; exec stops when one is missing):**
 - Holded trial account: done 2026-12-10 (login `dn@monei.com`, password in 1Password, ends about 2026-12-24, number format already comma, API Tokens and Webhooks available).
 - `e2e/.env` (gitignored, mode 600) holds:
-  - `HOLDED_E2E_API_KEY`, a v2 API token with the scopes `sales:invoices.read|write`, `sales:invoicing-settings.read|write`, `contacts:contacts.read|write`, `accounting:payments.read|write`, `accounting:banks.read`, `developers:webhooks.read|write`, `developers:usage.read`;
-  - `HOLDED_NARROW_API_KEY` without `sales:invoices.write`, for the scope probe;
+  - `HOLDED_E2E_API_KEY` ("MONEI e2e full", done 2026-12-10): Holded sets one level per resource (None / Read / Write / Full), not single scopes. Write on invoices, invoicing settings, contacts, payments and webhooks; Read on banks and usage;
+  - `HOLDED_NARROW_API_KEY` ("MONEI e2e narrow", done 2026-12-10): the same with Read on invoices, for the scope probe;
   - `MONEI_TEST_API_KEY`.
 
 Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
@@ -220,7 +220,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `docs/holded-api-findings.md`
 - Create: `service/test/fixtures/holded/*.json` (sanitized real responses)
 
-- [ ] call `GET /api/v2/usage` first and stop the spike at 150 Holded calls (the trial quota must also cover e2e until 12-24); check that both keys answer `GET /api/v2/invoices?limit=1`; record `GET /api/v2/usage`, the rate-limit headers, and whether list and read calls count against the quota
+- [ ] call `GET /api/v2/usage` first and stop the spike at 150 Holded calls (the trial quota must also cover e2e until 12-24); check that both keys answer `GET /api/v2/invoices?limit=1`, and whether a Write level also allows reads (if not, the full key needs Full, and the docs page asks for Full); record `GET /api/v2/usage`, the rate-limit headers, and whether list and read calls count against the quota
 - [ ] scope probe: record status and body when a key lacks a scope, for a read and a write. With the narrow key, call `POST /invoices/000000000000000000000000/payments` and record whether Holded answers 403 (scope checked first) or 404
 - [ ] webhooks: record `GET /api/v2/webhooks/events`. Create a webhook to a cloudflared quick tunnel, then a second webhook for `invoice.*` to another URL, and record whether Holded answers 409. Check whether a second API key sees the first key's webhook in the list and through `GET /webhooks/{id}`, and whether revoking the key that created a webhook deletes or disables it. Record headers and bodies of `invoice.create`, `invoice.approve`, `invoice.update`, `invoice.delete` (for an invoice approved later and one approved at creation), and whether the body holds `language`. Record which events fire when a payment is recorded on an invoice by API, and when an invoice is cancelled. Settle the signed string (raw body or `<date>.<body>`) and the hex case. Record whether a redelivery keeps the same `x-holded-webhook-id` and date
 - [ ] check that `X-Number-Format: dot` and `X-Decimals: 2` turn the comma account's amounts into dot strings, with an invoice of 1,234.56; record the `language` values Holded uses
@@ -535,7 +535,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `docs/accounting/holded.mdx`, `i18n/es/docusaurus-plugin-content-docs-docs/current/accounting/holded.mdx`
 - Modify: `docs/changelog.mdx`, `i18n/es/docusaurus-plugin-content-docs-docs/current/changelog.mdx`, `sidebars.ts` (add `'accounting/holded'`)
 
-- [ ] write the page like `accounting/odoo.mdx`: what it does; before you begin (a Holded plan with API access, so not Light, Growth recommended; the merchant key scopes `sales:invoices.read|write`, `contacts:contacts.read`, `accounting:payments.read`, `accounting:banks.read`, `developers:webhooks.read|write`); connect (Connect with MONEI or an API key, Live or Test); send the link (Copy link into your email or message); what is recorded in Holded; test mode; limits; revoke old keys after Reconnect or disconnect
+- [ ] write the page like `accounting/odoo.mdx`: what it does; before you begin (a Holded plan with API access, so not Light, Growth recommended; the merchant key levels per resource, from Task 1: invoices Write (or Full), contacts Read, payments Read, banks Read, webhooks Write (or Full)); connect (Connect with MONEI or an API key, Live or Test); send the link (Copy link into your email or message); what is recorded in Holded; test mode; limits; revoke old keys after Reconnect or disconnect
 - [ ] add the Spanish page and a changelog bullet in both languages
 - [ ] run the docs build; it must pass; curl every docs.monei.com link in the page
 
