@@ -254,9 +254,9 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Modify (appsync-service): `src/schema/apiKeys.graphql`
 - Modify (authorization-service): `src/broker/integrations.ts`, `src/broker/integrations.test.ts`
 
-- [ ] appsync-service: bump common; add lowercase `holded` to the enum, following https://github.com/MONEI/appsync-service/pull/1048; run its tests (`commonEnums.test.ts`); open the PR
-- [ ] authorization-service: bump common; add a `holded` entry to `CLIENTS` with name "Holded", callback `/api/connect/callback`, `moneiHosts: ['holded.monei.com', 'holded.monei-dev.com']`, as the saleor entry; add `{id: 'holded', name: 'Holded'}` to the "each common integration has its display name" test, and one row: a callback on `holded.monei.com` is refused for another client (`moneiHosts` is per client); open the PR
-- [ ] account-service: bump common; run its tests; open the PR
+- [x] appsync-service: bump common; add lowercase `holded` to the enum, following https://github.com/MONEI/appsync-service/pull/1048; run its tests (`commonEnums.test.ts`); open the PR — https://github.com/MONEI/appsync-service/pull/1088 (stacked on https://github.com/MONEI/appsync-service/pull/1087, merge after it)
+- [x] authorization-service: bump common; add a `holded` entry to `CLIENTS` with name "Holded", callback `/api/connect/callback`, `moneiHosts: ['holded.monei.com', 'holded.monei-dev.com']`, as the saleor entry; add `{id: 'holded', name: 'Holded'}` to the "each common integration has its display name" test, and one row: a callback on `holded.monei.com` is refused for another client (`moneiHosts` is per client); open the PR — https://github.com/MONEI/authorization-service/pull/167
+- [x] account-service: bump common; run its tests; open the PR — https://github.com/MONEI/account-service/pull/1485
 
 ### Task 4: Add `holded` to the node SDK and the dashboards key table
 
