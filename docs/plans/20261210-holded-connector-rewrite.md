@@ -106,7 +106,7 @@ Trello: https://trello.com/c/KX6z66YD
 - **GET has no side effects.** `GET /api/pay/{token}` shows the invoice number and a "Pagar" button from our own row, with no MONEI or Holded call, so mail scanners and link previews cost nothing. `POST /api/pay/{token}` does the work.
 - **Pay on POST:**
   1. Take the invoice lock (held → "Pago en curso"), then read the connection: disconnected → "Enlace no válido". A disconnect that lands after this read is harmless: the new payment's callback is still booked (a disconnected connection keeps booking for 30 days).
-  2. Read the current MONEI payment and the booking (our table). Read the live invoice from Holded, except in two cases: the payment is paid and its booking row is missing, `toBook` or `failed` (`book` and `paid` need no invoice); or it is PENDING and MONEI created it less than 5 minutes ago (`reuse` without a Holded read, so repeated presses of "Pagar" cost at most one Holded read per 5 minutes; MONEI reads cost no Holded quota).
+  2. Read the current MONEI payment and the booking (our table). Read the live invoice from Holded, except in two cases: the payment is paid and its booking row is missing, `toBook` or `failed` (`book` and `paid` need no invoice); or the invoice row's cached Holded read (`holded {pendingAmount, currency, status, draft, readAt}`) is less than 5 minutes old, which is used instead. Every Holded read refreshes the cache, so presses of "Pagar" by anyone with the link cost at most one Holded read per invoice per 5 minutes (MONEI reads cost no Holded quota).
   3. Run the pure `decidePayAction`. Order: a paid payment with no booking row or a `toBook` row that is due → `book` (first, even on a completed or cancelled invoice, because the money was received); a paid payment with a `toBook` row not yet due or a `failed` row → `paid`; then the invoice state; then the payment state. Actions:
      - `reuse`: the PENDING payment has the pending amount; redirect to it;
      - `replace`: the PENDING payment has another amount; cancel it, then create a new one;
@@ -148,10 +148,10 @@ Trello: https://trello.com/c/KX6z66YD
 
 | Entity | PK | SK | Fields |
 | --- | --- | --- | --- |
-| Connection | `CONN#<connectionId>` | `CONN` | `moneiAccountId`, `mode`, `moneiKey` (enc), `holdedKey` (enc), `webhookId`, `webhookSecret` (enc), `treasuryId?`, `health {webhook, disabledAt?, holdedKey, checkedAt}`, `disconnectedAt?`, `createdAt` |
+| Connection | `CONN#<connectionId>` | `CONN` | `moneiAccountId`, `mode`, `moneiKey` (enc), `holdedKey` (enc), `webhookId?`, `webhookSecret?` (enc; absent while `health.webhook` is `missing`), `treasuryId?`, `health {webhook, disabledAt?, holdedKey, checkedAt}`, `disconnectedAt?`, `createdAt` |
 | Account guard | `ACCT#<moneiAccountId>` | `CONN` | `connectionId` (unique; written in one transaction with the connection) |
 | Connect state | `STATE#<state>` | `STATE` | `holdedKey?` (enc, new connection), `connectionId?` (Reconnect), `mode`, `verifier`, `nonceHash`, `expiresAt` (10 min), as saleor `connectStates` |
-| Invoice | `CONN#<connectionId>` | `INV#<invoiceId>` | `documentNumber`, `language?`, `paymentId?`, `approvedAt` |
+| Invoice | `CONN#<connectionId>` | `INV#<invoiceId>` | `documentNumber`, `language?`, `paymentId?`, `holded? {pendingAmount, currency, status, draft, readAt}` (pay quota guard), `approvedAt` |
 | Payment | `CONN#<connectionId>` | `PAY#<paymentId>` | `invoiceId`, `createdAt` (the callback's proof that we made the payment) |
 | Booking | `CONN#<connectionId>` | `BOOK#<paymentId>` | `invoiceId`, `amount`, `method`, `paidAt`, `state` (`toBook`/`booked`/`failed`/`skipped`), `holdedStatus?`, `attempts`, `postedAt?`, `nextAttemptAt?` |
 | Lock | `LOCK#<connectionId>#<invoiceId>` | `LOCK` | as in saleor `db/locks.ts` |
@@ -220,13 +220,13 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `docs/holded-api-findings.md`
 - Create: `service/test/fixtures/holded/*.json` (sanitized real responses)
 
-- [ ] check that both keys answer `GET /api/v2/invoices?limit=1`; record `GET /api/v2/usage`, the rate-limit headers, and whether list and read calls count against the quota
+- [ ] call `GET /api/v2/usage` first and stop the spike at 150 Holded calls (the trial quota must also cover e2e until 12-24); check that both keys answer `GET /api/v2/invoices?limit=1`; record `GET /api/v2/usage`, the rate-limit headers, and whether list and read calls count against the quota
 - [ ] scope probe: record status and body when a key lacks a scope, for a read and a write. With the narrow key, call `POST /invoices/000000000000000000000000/payments` and record whether Holded answers 403 (scope checked first) or 404
 - [ ] webhooks: record `GET /api/v2/webhooks/events`. Create a webhook to a cloudflared quick tunnel, then a second webhook for `invoice.*` to another URL, and record whether Holded answers 409. Check whether a second API key sees the first key's webhook in the list and through `GET /webhooks/{id}`, and whether revoking the key that created a webhook deletes or disables it. Record headers and bodies of `invoice.create`, `invoice.approve`, `invoice.update`, `invoice.delete` (for an invoice approved later and one approved at creation), and whether the body holds `language`. Record which events fire when a payment is recorded on an invoice by API, and when an invoice is cancelled. Settle the signed string (raw body or `<date>.<body>`) and the hex case. Record whether a redelivery keeps the same `x-holded-webhook-id` and date
 - [ ] check that `X-Number-Format: dot` and `X-Decimals: 2` turn the comma account's amounts into dot strings, with an invoice of 1,234.56; record the `language` values Holded uses
 - [ ] check `POST /invoices/{id}/payments`: a partial amount, then an amount above the pending balance (accepted or refused, with which status?); `status` and `payments_pending` after each; how fast the payment appears in `GET /api/v2/payments?document_id=`, and whether its `description` is exact (`·` included)
 - [ ] cleanup: can an approved invoice, its payments, a contact and a numbering series be deleted? Record each status (Verifactu may lock approved invoices)
-- [ ] write `docs/holded-api-findings.md` (question, answer, date) and save sanitized responses as fixtures (no personal data)
+- [ ] write `docs/holded-api-findings.md` (question, answer, date) and save sanitized responses as fixtures (no personal data). The signature fixture keeps the `whsec_` secret of its spike webhook, deleted after the capture, so the test can verify it. Never print a webhook create response or use `curl -v`; write responses to files and print chosen fields
 - [ ] update this plan where a finding changes it (webhook events and visibility per key, the 409 message, the write probe, overpayment handling, the 2-minute quiet period, the language source, the Task 17 cleanup strategy)
 
 ### Task 2: Register `holded` as a Connect client in common
@@ -288,7 +288,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 
 - [ ] copy `table.ts`, `conflicts.ts`, `locks.ts`, `crypto/secrets.ts` and the Connect state repository (with `consume` once) from saleor (SSM `/holded-monei/<stage>/encryption-key`); extend `ensureLocalTable` with the `conns` and `due` GSIs; add `deriveKey(purpose)` (HKDF) for the link and session HMAC keys
 - [ ] `connections.ts`: `create` (connection + `ACCT#` guard in one conditional transaction), `get`, `getByAccount`, `list` (through `conns`), `update` (keys, treasury, webhook id and secret), `setHealth` (conditional on the Holded key ciphertext), `disconnect` (sets `disconnectedAt` and deletes the guard in one transaction), `purgeBatch(connectionId, 500)` (the `CONN` item last)
-- [ ] `invoices.ts` (`upsertFromWebhook` with owned fields only, `setLanguage`, `setCurrentPayment`, `listRecent`), `payments.ts` (`record`, `get`), `bookings.ts` (`markToBook` that only creates an absent row, `markSkipped` (row absent or not `booked`), `markPosted` (conditional: absent or older than 2 minutes), `markBooked`, `markRetry(nextAttemptAt, {spendAttempt})`, `markFailed(holdedStatus)`, `retry`, `listByState`, `listDue(connectionId, now, limit)`), each setting or removing the `due` key as in Technical Details
+- [ ] `invoices.ts` (`upsertFromWebhook` with owned fields only, `setHoldedRead` (cache and `language`), `setCurrentPayment`, `listRecent`), `payments.ts` (`record`, `get`), `bookings.ts` (`markToBook` that only creates an absent row, `markSkipped` (row absent or not `booked`), `markPosted` (conditional: absent or older than 2 minutes), `markBooked`, `markRetry(nextAttemptAt, {spendAttempt})`, `markFailed(holdedStatus)`, `retry`, `listByState`, `listDue(connectionId, now, limit)`), each setting or removing the `due` key as in Technical Details
 - [ ] write integration tests:
   - a second connection for the same MONEI account is refused; after `disconnect` a new connect succeeds and the old connection is still readable; after repeated `purgeBatch` calls over 1,200 items nothing of the connection is left, and the `CONN` item is still there until the last call
   - `upsertFromWebhook` keeps an existing `paymentId` and `language`
@@ -422,16 +422,16 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Modify: `service/src/entries/router.ts`
 - Create: `service/test/unit/decidePayAction.test.ts`, `service/test/integration/pay.test.ts`
 
-- [ ] `decide.ts`: `decidePayAction({invoice?, payment, booking, now})` (no `invoice` when step 2 skipped the Holded read) returns the actions in the Solution Overview, in the stated order
+- [ ] `decide.ts`: `decidePayAction({invoice?, payment, booking, now})` (`invoice` from Holded or from the invoice row cache) returns the actions in the Solution Overview, in the stated order
 - [ ] `messages.ts` (texts in `es`, `ca`, `en`, `fr`, `pt`) and `pages.ts` (escaped pages: the pay page with a "Pagar" button (POST), "Nada pendiente", "Contacta con el comercio", "Pago en curso", "Enlace no válido", "Gracias", "No disponible")
 - [ ] `GET` and `POST /api/pay/{token}`, as in the Solution Overview (steps 1–7, return URLs)
-- [ ] write unit tests for `decidePayAction`, one case per branch: SUCCEEDED, PAID_OUT and PARTIALLY_REFUNDED not booked (→ `book`); SUCCEEDED not booked on a completed invoice (→ `book`, order check); SUCCEEDED with a `failed` booking and with a `toBook` row not yet due (→ `paid`); REFUNDED not booked with an amount pending (→ `contactMerchant`); draft; cancelled with a PENDING payment (→ `cancelOnly`); pending 0; non-EUR (→ `contactMerchant`); no payment; PENDING same amount (→ `reuse`); PENDING created 4 minutes ago with no invoice read (→ `reuse`); PENDING other amount (→ `replace`); PENDING_PROCESSING; FAILED, CANCELED and EXPIRED (→ `create`); SUCCEEDED booked with an amount still pending (→ `contactMerchant`)
+- [ ] write unit tests for `decidePayAction`, one case per branch: SUCCEEDED, PAID_OUT and PARTIALLY_REFUNDED not booked (→ `book`); SUCCEEDED not booked on a completed invoice (→ `book`, order check); SUCCEEDED with a `failed` booking and with a `toBook` row not yet due (→ `paid`); REFUNDED not booked with an amount pending (→ `contactMerchant`); draft; cancelled with a PENDING payment (→ `cancelOnly`); pending 0; non-EUR (→ `contactMerchant`); no payment; PENDING same amount (→ `reuse`); PENDING same amount from a 4-minute-old cache (→ `reuse`); PENDING other amount (→ `replace`); PENDING_PROCESSING; FAILED, CANCELED and EXPIRED (→ `create`); SUCCEEDED booked with an amount still pending (→ `contactMerchant`)
 - [ ] write `nock` integration tests:
   - GET makes no MONEI or Holded call, and renders in the invoice row's language (`en`: "Pay"); a bad token renders "Enlace no válido" in the `Accept-Language` choice (`fr`)
   - the POST is a real HTML form (`application/x-www-form-urlencoded`, no Origin)
   - first POST on an `en` invoice reads the contact, writes a `PAY#` row and creates one payment with `orderId` = invoice id, `autoRecover: false`, amount 12100, description `Invoice <number>`, `callbackUrl` with the connection id, and `completeUrl`/`failUrl`/`cancelUrl` built from the token; the redirect is `redirectUrl` with `locale=en`, and a `redirectUrl` that already has a query keeps it
   - a contact with an invalid email is created without `customer.email`; a name that fails the XSS check, without `customer.name`
-  - a second POST within 5 minutes reuses the PENDING payment with no Holded call and no create, and its redirect also has `locale`; a POST after 5 minutes reads Holded and, with the same pending amount, reuses it
+  - a second POST within 5 minutes reuses the PENDING payment with no Holded call and no create, and its redirect also has `locale`; a POST after a FAILED payment within 5 minutes creates a new payment from the cached amount with no Holded call; a POST after 5 minutes reads Holded once and refreshes the cache
   - a SUCCEEDED payment with a `failed` booking shows "Gracias" with no Holded call
   - after the amount changes, the old payment is cancelled before the create
   - a cancel 400 with the payment still PENDING shows "Pago en curso" and makes no create; a cancel 400 with the payment now EXPIRED creates a new one
@@ -487,7 +487,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/test/integration/lambda-entry.test.ts`
 
 - [ ] the Lambda entry handles API Gateway events and the `sweep` schedule; the Node entry (local dev and e2e) serves the router and the built UI and runs `runSweep` every 15 minutes
-- [ ] `serverless.yml` (osls), copied from saleor: table with the `conns` and `due` GSIs and TTL; `http` and `sweep` functions; CloudFront with `/api/*` → API; SSM `/holded-monei/<stage>/{domain,certificate-arn,public-base-url,alarm-topic-arn,connect-url}`; saleor's `CriticalAlarm` on `level: critical` logs; saleor's throttle on the MONEI callback route; IAM for the table, `<tableArn>/index/*` and the SSM key only
+- [ ] `serverless.yml` (osls), copied from saleor: table with the `conns` and `due` GSIs and TTL; `http`, `connect` (copied from saleor, timeout 40 s; HTTP API still stops the request at 30 s, which the 20 s exchange limit respects) and `sweep` functions; CloudFront with `/api/*` → API; SSM `/holded-monei/<stage>/{domain,certificate-arn,public-base-url,alarm-topic-arn,connect-url}`; saleor's `CriticalAlarm` on `level: critical` logs; saleor's throttle on the MONEI callback route; IAM for the table, `<tableArn>/index/*` and the SSM key only
 - [ ] `buildspec.yml` as in saleor: lint, typecheck, unit tests, deploy for `STAGE=dev|prod`, UI sync to S3, CloudFront invalidation
 - [ ] write `lambda-entry.test.ts`: an API Gateway v2 event with a base64 body reaches the Holded webhook route with the raw bytes intact (the signature verifies); a schedule event runs the sweep
 - [ ] run tests; they must pass
