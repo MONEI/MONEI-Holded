@@ -4,9 +4,11 @@ import { pipeline } from "node:stream/promises";
 import type { Env } from "../env.ts";
 import { logUnhandledRequest } from "../log.ts";
 import type { Router } from "./router.ts";
+import { serveConfigUi } from "./serveConfigUi.ts";
 
 export function createNodeServer({ env, router }: { env: Env; router: Router }) {
   const origin = new URL(env.PUBLIC_BASE_URL).origin;
+  const serveUi = serveConfigUi(env.PUBLIC_BASE_URL);
 
   return createServer(async (incoming, outgoing) => {
     try {
@@ -24,7 +26,8 @@ export function createNodeServer({ env, router }: { env: Env; router: Router }) 
         options.duplex = "half";
       }
 
-      const response = await router(new Request(`${origin}${incoming.url}`, options));
+      const request = new Request(`${origin}${incoming.url}`, options);
+      const response = (await serveUi(request)) ?? (await router(request));
       const responseHeaders = Object.fromEntries(response.headers);
       const cookies = response.headers.getSetCookie();
       if (cookies.length) {

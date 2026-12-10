@@ -1,0 +1,55 @@
+version: 0.2
+
+env:
+  shell: bash
+
+phases:
+  install:
+    runtime-versions:
+      nodejs: 26
+    commands:
+      - npm install --global corepack@0.36.0
+      - corepack enable pnpm
+  pre_build:
+    commands:
+      - pnpm install --frozen-lockfile
+      - pnpm lint
+      - pnpm typecheck
+      - pnpm test service/test/unit
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        case "${STAGE:-}" in
+          dev|prod) ;;
+          *) echo 'STAGE must be dev or prod' >&2; exit 1 ;;
+        esac
+
+        deployment_parameter() {
+          aws ssm get-parameter --name "/holded-monei/$STAGE/$1" \
+            --query 'Parameter.Value' --output text
+        }
+
+        APP_DOMAIN="$(deployment_parameter domain)"
+        APP_CERTIFICATE_ARN="$(deployment_parameter certificate-arn)"
+        PUBLIC_BASE_URL="$(deployment_parameter public-base-url)"
+        ALARM_TOPIC_ARN="$(deployment_parameter alarm-topic-arn)"
+        export APP_DOMAIN APP_CERTIFICATE_ARN PUBLIC_BASE_URL ALARM_TOPIC_ARN
+        if [[ "$STAGE" == dev ]]; then
+          MONEI_CONNECT_URL="$(deployment_parameter connect-url)"
+          export MONEI_CONNECT_URL
+        fi
+
+        pnpm --dir service exec osls deploy --stage "$STAGE"
+        pnpm build:ui
+
+        stack_output() {
+          aws cloudformation describe-stacks --stack-name "holded-monei-$STAGE" \
+            --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text
+        }
+
+        ui_bucket="$(stack_output UiBucketName)"
+        distribution_id="$(stack_output UiDistributionId)"
+        aws s3 sync service/ui/dist "s3://$ui_bucket" --exclude index.html
+        aws s3 cp service/ui/dist/index.html "s3://$ui_bucket/index.html" --cache-control no-cache
+        aws cloudfront create-invalidation --distribution-id "$distribution_id" --paths / /index.html

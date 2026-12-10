@@ -525,17 +525,18 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 
 **Files:**
 - Create: `service/src/entries/{lambda,node,serveConfigUi}.ts`, `service/serverless.yml`, `buildspec.yml`
-- Modify: `service/src/entries/{router,http}.ts`
+- Modify: `service/src/entries/http.ts` (serves the built UI), `package.json` (`build:ui`; `dev` builds the UI first, as saleor) (`router.ts` needed no change)
 - Create: `service/test/integration/lambda-entry.test.ts`
 
-- [ ] the Lambda entry handles API Gateway events and the `sweep` schedule; the Node entry (local dev and e2e) serves the router and the built UI and runs `runSweep` every 15 minutes
+- [x] the Lambda entry handles API Gateway events and the `sweep` schedule; the Node entry (local dev and e2e) serves the router and the built UI and runs `runSweep` every 15 minutes
 - ➕ the GSI attribute names, key format and projection in `serverless.yml` must match `service/src/db/table.ts` (see Technical Details)
-- [ ] `serverless.yml` (osls), copied from saleor: table with the `conns` and `due` GSIs and TTL; `http`, `connect` (copied from saleor, timeout 40 s; HTTP API still stops the request at 30 s, which the 20 s exchange limit respects) and `sweep` functions; CloudFront with `/api/*` → API; SSM `/holded-monei/<stage>/{domain,certificate-arn,public-base-url,alarm-topic-arn,connect-url}`; saleor's `CriticalAlarm` on `level: critical` logs; saleor's throttle on the MONEI callback route; IAM for the table, `<tableArn>/index/*` and the SSM key only
-- [ ] `buildspec.yml` as in saleor: lint, typecheck, unit tests, deploy for `STAGE=dev|prod`, UI sync to S3, CloudFront invalidation
+- [x] `serverless.yml` (osls), copied from saleor: table with the `conns` and `due` GSIs and TTL; `http`, `connect` (copied from saleor, timeout 40 s; HTTP API still stops the request at 30 s, which the 20 s exchange limit respects) and `sweep` functions; CloudFront with `/api/*` → API; SSM `/holded-monei/<stage>/{domain,certificate-arn,public-base-url,alarm-topic-arn,connect-url}`; saleor's `CriticalAlarm` on `level: critical` logs; saleor's throttle on the MONEI callback route; IAM for the table, `<tableArn>/index/*` and the SSM key only
+- [x] `buildspec.yml` as in saleor: lint, typecheck, unit tests, deploy for `STAGE=dev|prod`, UI sync to S3, CloudFront invalidation
 - ➕ (Task 15) the Connect callback answers with two `Set-Cookie` headers (nonce clear and session; `response.headers.getSetCookie()`): the Lambda entry must return both (API Gateway v2 `cookies` array), not one joined header; add a `lambda-entry.test.ts` row for it
 - ➕ (Task 12) the MONEI callback lets a failed booking-marker write throw and relies on the entry: the Lambda entry must catch it, answer 500 (MONEI retries) and log it through `logUnhandledRequest` (critical for `/api/callbacks/monei/`), as saleor `entries/lambda.ts:41-42`; add a `lambda-entry.test.ts` row for it
-- [ ] write `lambda-entry.test.ts`: an API Gateway v2 event with a base64 body reaches the Holded webhook route with the raw bytes intact (the signature verifies); a schedule event runs the sweep
-- [ ] run tests; they must pass
+- [x] write `lambda-entry.test.ts`: an API Gateway v2 event with a base64 body reaches the Holded webhook route with the raw bytes intact (the signature verifies); a schedule event runs the sweep
+- [x] run tests; they must pass
+- ➕ Interface (Task 16): `entries/lambda.ts` exports `handler` (API Gateway v2; cookies in from `event.cookies`, out as the `cookies` array; any throw → 500 and `logUnhandledRequest`) and `sweep` (the schedule; `runSweep` on its own context). Functions: `http` (`ANY /api/{proxy+}` and `POST /api/callbacks/{proxy+}` for the throttle, timeout 29 s), `connect` (`ANY /api/connect/{proxy+}`, 40 s, `MONEI_CONNECT_URL`), `sweep` (`rate(15 minutes)`, 600 s: 20 rows × 25 s + health + purge, under the rate so runs never overlap). Each has GetItem, Query, PutItem, UpdateItem, DeleteItem on the table and `index/*` (the connection transactions need only these), `sweep` also BatchWriteItem (purge), and the SSM encryption key. A critical metric filter on all three log groups feeds one `CriticalAlarm`. CloudFront has no `CustomErrorResponses` and no response headers policy on `/api/*` (the UI policy's `form-action 'none'` would replace the pay page CSP). `connect-url` is read from SSM for dev only, as saleor (prod uses `https://oauth.monei.com`). `osls package --stage dev` was run locally to check the template (route keys, log group ids, GSIs, timeouts); nothing deployed. `entries/node.ts` runs `runSweep` every 15 minutes and logs a failed run (no unhandled rejection).
 
 ### Task 17: E2E harness
 
@@ -551,6 +552,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - [ ] `seed.ts` creates a numbering series `E2E-<run id>` and a contact with the placeholder email `e2e+<run id>@example.com`. `stop.ts` deletes what the run created, using Task 1's cleanup finding: the run's payments (`DELETE /api/v2/payments/{id}`, ids from each invoice's `payments_detail`), draft invoices, the contact and the numbering series. Approved invoices cannot be deleted or cancelled (422) and stay in the account; the seed creates the series with `verifactu_excluded: true`. Every run first deletes all webhooks on the dedicated e2e Holded account
 - [ ] `e2e.yaml`: weekly, `workflow_dispatch`, and `workflow_call` from `ci.yaml`, where a changed-files step skips PRs that touch only `docs/**` and `*.md`; same-repo PRs only; `max-parallel: 1`, a concurrency group; secrets `MONEI_TEST_API_KEY`, `HOLDED_E2E_API_KEY`; the log scan; trace upload on failure
 - [ ] check that `make e2e-start` and `make e2e-stop` start the stack, open the tunnel, seed and clean up
+- ➕ (Task 16) `buildspec.yml` runs `pnpm test service/test/unit` only; add `e2e/test` there once it exists (saleor runs it in CodeBuild)
 
 ### Task 18: E2E specs
 
