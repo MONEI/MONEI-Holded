@@ -327,14 +327,16 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 
 **Files:**
 - Create: `service/src/monei/{client,userAgent,errors,credentials}.ts`
-- Create: `service/test/unit/userAgent.test.ts`, `service/test/integration/moneiClient.test.ts`
+- Create: `service/test/unit/{userAgent,errors}.test.ts`, `service/test/integration/moneiClient.test.ts`
+- Modify: `service/src/log.ts`
 
-- [ ] adapt the saleor `monei/` files: `buildMoneiUserAgent()` returns `MONEI/Holded/<version> (Node v<x>)`; keep the deadline and the error sanitizer; no callback signature code
-- [ ] ➕ route `log.ts` errors through `sanitizeError` (Task 5 logs only an allowlisted error name)
-- [ ] expose `createPayment`, `getPayment`, `cancelPayment` (returns `{canceled: true}` or `{refused: status}` for a 4xx), `getAllowed`; a 401 or 403 is a typed `MoneiAuthError`; `credentials.ts` accepts only `pk_test_` and `pk_live_` keys
-- [ ] write a unit test: the User-Agent for version `1.0.0` on Node `26.1.0` is `MONEI/Holded/1.0.0 (Node v26.1.0)`
-- [ ] write `nock` integration tests: the User-Agent header reaches MONEI; a 400 keeps its status and message in the sanitized error; a cancel 400 returns `{refused: 400}`; a 401 gives `MoneiAuthError`
-- [ ] run tests; they must pass
+- [x] adapt the saleor `monei/` files: `buildMoneiUserAgent()` returns `MONEI/Holded/<version> (Node v<x>)`; keep the deadline and the error sanitizer; no callback signature code
+- [x] ➕ route `log.ts` errors through `sanitizeError` (Task 5 logs only an allowlisted error name)
+- [x] expose `createPayment`, `getPayment`, `cancelPayment` (returns `{canceled: true}` or `{refused: status}` for a 4xx), `getAllowed`; a 401 or 403 is a typed `MoneiAuthError`; `credentials.ts` accepts only `pk_test_` and `pk_live_` keys
+- [x] write a unit test: the User-Agent for version `1.0.0` on Node `26.1.0` is `MONEI/Holded/1.0.0 (Node v26.1.0)`
+- [x] write `nock` integration tests: the User-Agent header reaches MONEI; a 400 keeps its status and message in the sanitized error; a cancel 400 returns `{refused: 400}`; a 401 gives `MoneiAuthError`
+- [x] run tests; they must pass
+- ➕ Interface (Task 8): `createMoneiClient(key, deadline?)` → `{createPayment, getPayment, cancelPayment, getAllowed}` (`getAllowed` returns `{accountId, livemode}`); `readMoneiKeyMode(key)` → `"test" | "live" | undefined`; `MoneiAuthError {statusCode: 401 | 403, requestId?}`; `readMoneiHttpStatus(error)`. A 401/403 is `MoneiAuthError` on every method, cancel too. `sanitizeError` keeps the MONEI message only for a 400.
 
 ### Task 9: Holded client
 
@@ -374,6 +376,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
   - recreate: on a connection with `health.webhook: missing`, `POST /api/connection/webhook` deletes a webhook with our URL and a wrong `id`, creates one to the same `connectionId`, stores the new id, sets `webhook: ok`, and the earlier pay token still resolves
   - disconnect: makes no MONEI call; sets `disconnectedAt` and frees the account (a new connect succeeds); a webhook DELETE 503 still disconnects
 - [ ] run tests; they must pass
+- ➕ (Task 8) the manual connect, `POST /api/session {moneiKey}` and `PUT /api/connection {moneiKey}` share one function: `readMoneiKeyMode` (refuse `undefined`), then `createMoneiClient(key).getAllowed()`, then check that `livemode` matches the prefix mode (saleor `manualCredential.ts`)
 
 ### Task 11: Holded webhook route
 

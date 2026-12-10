@@ -1,9 +1,4 @@
-const safeErrorNames = new Set(["AbortError", "TimeoutError"]);
-
-// Error messages can echo keys or buyer details, so only a known error name is logged.
-function describeError(error: unknown) {
-  return { name: error instanceof Error && safeErrorNames.has(error.name) ? error.name : "Error" };
-}
+import { sanitizeError } from "./monei/errors.ts";
 
 export function log(
   level: "debug" | "info" | "warning" | "error" | "critical",
@@ -15,7 +10,7 @@ export function log(
     level,
     event,
     ...ids,
-    error: error === undefined ? undefined : describeError(error),
+    error: error === undefined ? undefined : sanitizeError(error),
   });
   if (level === "debug") console.debug(entry);
   else if (level === "info") console.info(entry);
