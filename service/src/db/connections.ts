@@ -162,7 +162,7 @@ export function createConnections(table: AppTable) {
     },
     /**
      * A new Holded key marks the key healthy; a new webhook marks the webhook healthy.
-     * Returns false when the connection is missing or disconnected.
+     * Unchanged when the connection is missing or disconnected.
      */
     async update(
       connectionId: string,
@@ -190,9 +190,9 @@ export function createConnections(table: AppTable) {
           })
           .options({ condition: activeConnection })
           .send();
-        return true;
+        return "written" as const;
       } catch (error) {
-        if (isWriteConflict(error)) return false;
+        if (isWriteConflict(error)) return "unchanged" as const;
         throw error;
       }
     },
@@ -207,16 +207,16 @@ export function createConnections(table: AppTable) {
           .item({ ...getConnectionKey(connectionId), health: buildHealthUpdate(health) })
           .options({ condition: { attr: "holdedKey", eq: holdedKey } })
           .send();
-        return true;
+        return "written" as const;
       } catch (error) {
-        if (isWriteConflict(error)) return false;
+        if (isWriteConflict(error)) return "unchanged" as const;
         throw error;
       }
     },
     /** Frees the MONEI account for a new connection at once; the old one keeps its rows. */
     async disconnect(connectionId: string) {
       const connection = await get(connectionId);
-      if (!connection || connection.disconnectedAt !== undefined) return false;
+      if (!connection || connection.disconnectedAt !== undefined) return "unchanged" as const;
       try {
         await executeTransactWrite(
           entity
@@ -228,19 +228,19 @@ export function createConnections(table: AppTable) {
             .key(getGuardKey(connection.moneiAccountId))
             .options({ condition: { attr: "connectionId", eq: connectionId } }),
         );
-        return true;
+        return "written" as const;
       } catch (error) {
-        if (isWriteConflict(error)) return false;
+        if (isWriteConflict(error)) return "unchanged" as const;
         throw error;
       }
     },
     /**
      * Deletes up to `limit` items of a disconnected connection, the `CONN` item only once
-     * nothing else is left. Returns true when the connection is gone.
+     * nothing else is left.
      */
     async purgeBatch(connectionId: string, limit: number) {
       const connection = await get(connectionId);
-      if (!connection) return true;
+      if (!connection) return "done" as const;
       if (connection.disconnectedAt === undefined) {
         throw new Error("Refusing to purge an active connection");
       }
@@ -276,13 +276,13 @@ export function createConnections(table: AppTable) {
       }
 
       const isOnlyConnectionLeft = LastEvaluatedKey === undefined && keys.length === Items.length - 1;
-      if (!isOnlyConnectionLeft) return false;
+      if (!isOnlyConnectionLeft) return "more" as const;
       await entity
         .build(DeleteItemCommand)
         .key(getConnectionKey(connectionId))
         .options({ condition: { attr: "disconnectedAt", exists: true } })
         .send();
-      return true;
+      return "done" as const;
     },
   };
 }

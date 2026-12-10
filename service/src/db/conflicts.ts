@@ -10,7 +10,7 @@ export function isWriteConflict(error: unknown) {
   );
 }
 
-export function isTransactionConflict(error: unknown) {
+function isTransactionConflict(error: unknown) {
   return (
     isTransactionCancelled(error) &&
     error.CancellationReasons?.some(({ Code }) => Code === "TransactionConflict") === true

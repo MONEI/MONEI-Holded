@@ -38,13 +38,13 @@ describe("connections", () => {
     const first = await connect("acct-reconnect");
     expect(await connections.create({ ...keys, moneiAccountId: "acct-reconnect" })).toBeUndefined();
 
-    expect(await connections.disconnect(first)).toBe(true);
+    expect(await connections.disconnect(first)).toBe("written");
     const second = await connect("acct-reconnect");
 
     expect((await connections.getByAccount("acct-reconnect"))?.connectionId).toBe(second);
     expect((await connections.get(first))?.disconnectedAt).toEqual(expect.any(Number));
     // A repeated disconnect of the old connection must not free the new connection's account.
-    expect(await connections.disconnect(first)).toBe(false);
+    expect(await connections.disconnect(first)).toBe("unchanged");
     expect((await connections.getByAccount("acct-reconnect"))?.connectionId).toBe(second);
   });
 
@@ -72,13 +72,13 @@ describe("connections", () => {
       ),
     );
 
-    const results: boolean[] = [];
-    for (let call = 0; call < 5 && results.at(-1) !== true; call += 1) {
+    const results: string[] = [];
+    for (let call = 0; call < 5 && results.at(-1) !== "done"; call += 1) {
       results.push(await connections.purgeBatch(connectionId, 500));
-      if (results.at(-1) === false) expect(await connections.get(connectionId)).toBeDefined();
+      if (results.at(-1) === "more") expect(await connections.get(connectionId)).toBeDefined();
     }
 
-    expect(results).toEqual([false, false, true]);
+    expect(results).toEqual(["more", "more", "done"]);
     expect(await countPartition(connectionId)).toBe(0);
   }, 120_000);
 
@@ -87,13 +87,26 @@ describe("connections", () => {
     await connections.update(connectionId, { holdedKey: "enc-holded-2" });
 
     expect(await connections.setHealth(connectionId, "enc-holded-1", { holdedKey: "invalid" })).toBe(
-      false,
+      "unchanged",
     );
     expect((await connections.get(connectionId))?.health.holdedKey).toBe("ok");
     expect(await connections.setHealth(connectionId, "enc-holded-2", { holdedKey: "invalid" })).toBe(
-      true,
+      "written",
     );
     expect((await connections.get(connectionId))?.health.holdedKey).toBe("invalid");
+  });
+
+  it("clears the disabled warning when a new webhook is stored", async () => {
+    const connectionId = await connect("acct-webhook");
+    await connections.setHealth(connectionId, "enc-holded-1", {
+      webhook: "disabled",
+      disabledAt: 1_765_000_000_000,
+    });
+
+    await connections.update(connectionId, { webhook: { id: "webhook-2", secret: "enc-secret" } });
+
+    const { health } = (await connections.get(connectionId)) ?? {};
+    expect(health).toEqual({ webhook: "ok", holdedKey: "ok", checkedAt: expect.any(Number) });
   });
 });
 
@@ -122,7 +135,7 @@ describe("bookings", () => {
     await bookings.markToBook("conn-replay", "pay-failed", booking);
     await bookings.markFailed("conn-replay", "pay-failed", 422);
 
-    expect(await bookings.markToBook("conn-replay", "pay-failed", booking)).toBe(false);
+    expect(await bookings.markToBook("conn-replay", "pay-failed", booking)).toBe("exists");
     expect(await bookings.get("conn-replay", "pay-failed")).toMatchObject({
       state: "failed",
       holdedStatus: 422,
@@ -134,8 +147,8 @@ describe("bookings", () => {
     await bookings.markBooked("conn-skip", "pay-booked", "holded-payment");
     await bookings.markToBook("conn-skip", "pay-waiting", booking);
 
-    expect(await bookings.markSkipped("conn-skip", "pay-booked", booking)).toBe(false);
-    expect(await bookings.markSkipped("conn-skip", "pay-waiting", booking)).toBe(true);
+    expect(await bookings.markSkipped("conn-skip", "pay-booked", booking)).toBe("unchanged");
+    expect(await bookings.markSkipped("conn-skip", "pay-waiting", booking)).toBe("written");
 
     expect((await bookings.get("conn-skip", "pay-booked"))?.state).toBe("booked");
     expect((await bookings.get("conn-skip", "pay-waiting"))?.state).toBe("skipped");
@@ -144,8 +157,8 @@ describe("bookings", () => {
   it("lets only one worker claim the Holded POST until the quiet period ends", async () => {
     await bookings.markToBook("conn-claim", "pay-claim", booking);
 
-    expect(await bookings.markPosted("conn-claim", "pay-claim", ["holded-1"])).toBe(true);
-    expect(await bookings.markPosted("conn-claim", "pay-claim", ["holded-1"])).toBe(false);
+    expect(await bookings.markPosted("conn-claim", "pay-claim", ["holded-1"])).toBe("claimed");
+    expect(await bookings.markPosted("conn-claim", "pay-claim", ["holded-1"])).toBe("held");
 
     await client.send(
       new UpdateCommand({
@@ -155,14 +168,16 @@ describe("bookings", () => {
         ExpressionAttributeValues: { ":past": Date.now() - 2 * 60_000 - 1_000 },
       }),
     );
-    expect(await bookings.markPosted("conn-claim", "pay-claim", ["holded-1", "holded-2"])).toBe(true);
+    expect(await bookings.markPosted("conn-claim", "pay-claim", ["holded-1", "holded-2"])).toBe(
+      "claimed",
+    );
     expect((await bookings.get("conn-claim", "pay-claim"))?.knownPaymentIds).toEqual([
       "holded-1",
       "holded-2",
     ]);
   });
 
-  it("lists only this connection's toBook rows that are due now", async () => {
+  it("lists only this connection's toBook rows that are due now, and open rows by state", async () => {
     for (const paymentId of ["pay-due", "pay-later", "pay-booked", "pay-failed", "pay-skipped"]) {
       await bookings.markToBook("conn-due", paymentId, booking);
     }
@@ -175,5 +190,11 @@ describe("bookings", () => {
     const due = await bookings.listDue("conn-due", Date.now(), 20);
 
     expect(due.map(({ paymentId }) => paymentId)).toEqual(["pay-due"]);
+    const open = await bookings.listByState("conn-due", ["toBook", "failed"]);
+    expect(open.map(({ paymentId }) => paymentId).sort()).toEqual([
+      "pay-due",
+      "pay-failed",
+      "pay-later",
+    ]);
   });
 });

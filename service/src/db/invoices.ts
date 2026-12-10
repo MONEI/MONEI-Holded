@@ -69,9 +69,9 @@ export function createInvoices(table: AppTable) {
         })
         .options({ condition: existingInvoice })
         .send();
-      return true;
+      return "written" as const;
     } catch (error) {
-      if (isWriteConflict(error)) return false;
+      if (isWriteConflict(error)) return "unchanged" as const;
       throw error;
     }
   }

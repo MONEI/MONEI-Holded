@@ -88,14 +88,14 @@ export function createBookings(table: AppTable) {
         .item({ ...getBookingKey(connectionId, paymentId), ...fields })
         .options({ condition })
         .send();
-      return true;
+      return "written" as const;
     } catch (error) {
-      if (isWriteConflict(error)) return false;
+      if (isWriteConflict(error)) return "unchanged" as const;
       throw error;
     }
   }
 
-  const isToBook = { attr: "state", eq: "toBook" } as const;
+  const onlyToBook = { attr: "state", eq: "toBook" } as const;
 
   return {
     async get(connectionId: string, paymentId: string) {
@@ -120,9 +120,9 @@ export function createBookings(table: AppTable) {
           })
           .options({ condition: { attr: "PK", exists: false } })
           .send();
-        return true;
+        return "created" as const;
       } catch (error) {
-        if (isWriteConflict(error)) return false;
+        if (isWriteConflict(error)) return "exists" as const;
         throw error;
       }
     },
@@ -141,13 +141,13 @@ export function createBookings(table: AppTable) {
      */
     async markPosted(connectionId: string, paymentId: string, knownPaymentIds: string[]) {
       const now = Date.now();
-      return update(
+      const outcome = await update(
         connectionId,
         paymentId,
         { postedAt: now, knownPaymentIds: $set(knownPaymentIds) },
         {
           and: [
-            isToBook,
+            onlyToBook,
             {
               or: [
                 { attr: "postedAt", exists: false },
@@ -157,13 +157,14 @@ export function createBookings(table: AppTable) {
           ],
         },
       );
+      return outcome === "written" ? ("claimed" as const) : ("held" as const);
     },
     async markBooked(connectionId: string, paymentId: string, holdedPaymentId?: string) {
       return update(
         connectionId,
         paymentId,
         { state: "booked", holdedPaymentId, ...notDue },
-        isToBook,
+        onlyToBook,
       );
     },
     async markRetry(
@@ -179,7 +180,7 @@ export function createBookings(table: AppTable) {
           ...buildDue(connectionId, paymentId, nextAttemptAt),
           ...(shouldSpendAttempt && { attempts: $add(1) }),
         },
-        isToBook,
+        onlyToBook,
       );
     },
     async markFailed(connectionId: string, paymentId: string, holdedStatus?: number) {
@@ -187,7 +188,7 @@ export function createBookings(table: AppTable) {
         connectionId,
         paymentId,
         { state: "failed", holdedStatus, ...notDue },
-        isToBook,
+        onlyToBook,
       );
     },
     /** The merchant's Retry: a `failed` row becomes `toBook`, due now, with fresh attempts. */
