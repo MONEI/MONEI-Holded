@@ -1,0 +1,36 @@
+import { z } from "zod";
+import type { createSecrets } from "./crypto/secrets.ts";
+import { readSignedValue, signValue } from "./crypto/signedValue.ts";
+
+const cookieName = "__Host-holded-session";
+const maxAgeSeconds = 12 * 60 * 60;
+
+const sessionPayload = z.object({ connectionId: z.string().min(1), exp: z.number() });
+
+export function createSessions(secrets: ReturnType<typeof createSecrets>) {
+  return {
+    /** The `Set-Cookie` value of a 12-hour session; `exp` is epoch ms. */
+    async createSessionCookie(connectionId: string): Promise<string> {
+      const value = signValue(await secrets.deriveKey("session"), {
+        connectionId,
+        exp: Date.now() + maxAgeSeconds * 1000,
+      });
+      return `${cookieName}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=Strict`;
+    },
+    /** The session's `connectionId` from a `Cookie` header, or `undefined`. Never throws. */
+    async readSessionCookie(header: string | null): Promise<string | undefined> {
+      const value = header
+        ?.split(";")
+        .map((part) => part.trim())
+        .find((part) => part.startsWith(`${cookieName}=`))
+        ?.slice(cookieName.length + 1);
+      if (!value) return undefined;
+
+      const parsed = sessionPayload.safeParse(
+        readSignedValue(await secrets.deriveKey("session"), value),
+      );
+      if (!parsed.success || parsed.data.exp <= Date.now()) return undefined;
+      return parsed.data.connectionId;
+    },
+  };
+}

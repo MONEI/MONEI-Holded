@@ -307,21 +307,21 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 ### Task 7: Money, link token, session cookie, page language and Holded signature
 
 **Files:**
-- Create: `service/src/{money,payLink,session,language}.ts`, `service/src/holded/signature.ts`
+- Create: `service/src/{money,payLink,session,language}.ts`, `service/src/holded/signature.ts`, ➕ `service/src/crypto/signedValue.ts` (HMAC sign/read shared by the pay token and the session cookie)
 - Create: `service/test/unit/{money,payLink,session,language,holdedSignature}.test.ts`
 
-- [ ] `money.ts`: `parseHoldedAmount` and `formatHoldedAmount`, as in Technical Details
-- [ ] `payLink.ts`: `createPayToken({connectionId, invoiceId})` and `readPayToken(token)` (HMAC-SHA256, derived key, base64url, constant-time compare); a malformed token returns `undefined`, never throws
-- [ ] `session.ts`: `createSessionCookie(connectionId)` returns the `Set-Cookie` value (HttpOnly, Secure, SameSite=Strict, Max-Age 43200); `readSessionCookie(header)` checks the HMAC and `exp`
-- [ ] `language.ts`: `pickPageLanguage({invoiceLanguage, acceptLanguage})` as in the Pages paragraph (Task 1: Holded returns the code it was given, `en`, `fr`)
-- [ ] `holded/signature.ts`: `verifiesHoldedSignature({rawBody, header, secret})`: `sha256=` + HMAC-SHA256 of the raw body, keyed with the whole secret string (Task 1; the date is not signed); false for empty, wrong-length or missing-prefix values, never throws
-- [ ] write unit tests:
+- [x] `money.ts`: `parseHoldedAmount` and `formatHoldedAmount`, as in Technical Details
+- [x] `payLink.ts`: `createPayToken({connectionId, invoiceId})` and `readPayToken(token)` (HMAC-SHA256, derived key, base64url, constant-time compare); a malformed token returns `undefined`, never throws
+- [x] `session.ts`: `createSessionCookie(connectionId)` returns the `Set-Cookie` value (HttpOnly, Secure, SameSite=Strict, Max-Age 43200); `readSessionCookie(header)` checks the HMAC and `exp`
+- [x] `language.ts`: `pickPageLanguage({invoiceLanguage, acceptLanguage})` as in the Pages paragraph (Task 1: Holded returns the code it was given, `en`, `fr`)
+- [x] `holded/signature.ts`: `verifiesHoldedSignature({rawBody, header, secret})`: `sha256=` + HMAC-SHA256 of the raw body, keyed with the whole secret string (Task 1; the date is not signed); false for empty, wrong-length or missing-prefix values, never throws
+- [x] write unit tests:
   - money: `"121.00"` → 12100; `"1.5"` → 150; `"121"` → 12100; `"-21.00"` → −2100; refused: `"1234,56"`, `"1,234.56"`, `"1.005"`; 12100 → `"121.00"`; plus `payments_pending` of `fixtures/holded/invoice-draft-dot.json` → 123456 and `"-500.00"` of `invoice-overpaid.json` → −50000
   - token: round trip; a changed byte, a truncated token, non-base64 text and a bare `invoiceId` are refused
   - session: round trip; the cookie string has HttpOnly, Secure, SameSite=Strict and Max-Age=43200; an expired cookie and a changed cookie are refused
   - language: invoice `en` with `Accept-Language: fr` → `en`; invoice `de` with `Accept-Language: de-DE, pt;q=0.8` → `pt`; no invoice language and no header → `es`
   - signature: `fixtures/holded/webhooks/signature.json` verifies; a changed body, a missing `sha256=`, an empty header, a wrong-length value, and the HMAC of `<date>.<body>` fail
-- [ ] run tests; they must pass
+- [x] run tests; they must pass
 
 ### Task 8: MONEI module
 
@@ -358,6 +358,8 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/src/handlers/{session,connection,treasuries}.ts`, `service/src/connection/{holdedChecks,create,health}.ts`, `service/src/http/writeGuard.ts`
 - Modify: `service/src/entries/router.ts`
 - Create: `service/test/integration/{session,connection-api,auth,write-guard}.test.ts`
+
+- ➕ Task 7: `createSessions(secrets)` returns `createSessionCookie` and `readSessionCookie(cookieHeader)` (returns the `connectionId` or `undefined`); the cookie is `__Host-holded-session` with `Path=/`. Sign out needs its own expiring `Set-Cookie`.
 
 - [ ] `writeGuard.ts`, for the routes listed in the Write guard paragraph
 - [ ] `holdedChecks.ts` (probes and the webhook rule, with an optional connection to exclude), `create.ts` (connection creation, shared with Task 15) and `health.ts` (the health check and the webhook recreate, shared with Task 14)
@@ -429,6 +431,8 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/src/pay/{decide,pages,messages}.ts`, `service/src/handlers/pay.ts`
 - Modify: `service/src/entries/router.ts`
 - Create: `service/test/unit/decidePayAction.test.ts`, `service/test/integration/pay.test.ts`
+
+- ➕ Task 7: `createPayLinks(secrets)` returns `createPayToken` and `readPayToken`; `pickPageLanguage` returns the `PageLanguage` type.
 
 - [ ] `decide.ts`: `decidePayAction({invoice?, payment, booking, now})` (`invoice` from Holded or from the invoice row cache) returns the actions in the Solution Overview, in the stated order
 - [ ] `messages.ts` (texts in `es`, `ca`, `en`, `fr`, `pt`) and `pages.ts` (escaped pages: the pay page with a "Pagar" button (POST), "Nada pendiente", "Contacta con el comercio", "Pago en curso", "Enlace no válido", "Gracias", "No disponible")
