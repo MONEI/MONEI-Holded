@@ -1,6 +1,7 @@
 import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { afterEach, describe, expect, it } from "vitest";
 import type { BookingFields } from "../../src/db/bookings.ts";
+import { createLocks } from "../../src/db/locks.ts";
 import { createAppContext } from "../../src/handlers/context.ts";
 import { runSweep } from "../../src/handlers/sweep.ts";
 import { holded, readFixture, testEnv } from "./apiServer.ts";
@@ -70,6 +71,19 @@ describe("due bookings", () => {
 
     expect(otherCalls).toEqual([]);
     expect(await bookings.get(connectionId, paymentId)).toMatchObject({ state: "toBook", attempts: 1 });
+  });
+
+  it("leaves a due row for later while its invoice lock is held", async () => {
+    const { connectionId } = await seedPaidInvoice();
+    await bookings.markToBook(connectionId, paymentId, fields);
+    const lock = await createLocks(table).take(connectionId, invoiceId);
+    const otherCalls = recordOtherHoldedCalls();
+
+    await runSweep(ctx);
+
+    await lock?.release();
+    expect(otherCalls).toEqual([]);
+    expect(await bookings.get(connectionId, paymentId)).toMatchObject({ state: "toBook", attempts: 0 });
   });
 
   it("books connection B's due row while connection A has 30 due rows, and tries only 20 of A's", async () => {
@@ -205,7 +219,7 @@ describe("purge of disconnected connections", () => {
     [31, false, "purges"],
     [31, true, "keeps"],
     [91, true, "purges"],
-  ])("disconnected %i days ago with a failed booking: %s → %s", async (days, hasFailedBooking, outcome) => {
+  ])("disconnected %i days ago, failed booking %s: %s the connection", async (days, hasFailedBooking, outcome) => {
     const connectionId = await seedDisconnected(days * day, { hasFailedBooking });
 
     await runSweep(ctx);

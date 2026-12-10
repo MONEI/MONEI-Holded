@@ -10,6 +10,7 @@ import {
   mockBookingPost,
   mockInvoice,
   mockPayment,
+  now,
   paymentId,
   usePaidInvoice,
 } from "./paidInvoice.ts";
@@ -23,7 +24,7 @@ const fields: BookingFields = { invoiceId, amount: 12100, method: "card", paidAt
 type Listing = {
   invoices: { invoiceId: string; documentNumber: string; payUrl: string; booking?: { state: string } }[];
   unbooked: { paymentId: string; state: string; holdedStatus?: number }[];
-  previous: { connectionId: string; bookings: { paymentId: string; state: string }[] }[];
+  previous: { connectionId: string; disconnectedAt: number; purgeBy: number; bookings: { paymentId: string; state: string }[] }[];
 };
 
 async function list(connectionId: string) {
@@ -67,10 +68,13 @@ it("shows an earlier connection's failed booking under Previous connection, and 
   const { text, listing } = await list(current.connectionId);
 
   expect(listing.previous).toEqual([
-    expect.objectContaining({
+    {
       connectionId: earlier.connectionId,
+      disconnectedAt: now,
+      // 90 days after the disconnect.
+      purgeBy: Date.UTC(2027, 2, 10, 23, 40),
       bookings: [expect.objectContaining({ paymentId, state: "failed" })],
-    }),
+    },
   ]);
   const stored = await connections.get(earlier.connectionId);
   for (const secret of ["holded-booking-key", "pk_test_booking_key", stored?.holdedKey, stored?.moneiKey]) {

@@ -308,7 +308,7 @@ function Dashboard({
       await navigator.clipboard.writeText(payUrl);
       setStatus("Pay link copied.");
     } catch {
-      setError("Could not copy the link. Copy it from the address shown instead.");
+      setError('Could not copy the link. Copy the address of its "Pay link" instead.');
     }
   }
 
@@ -350,9 +350,14 @@ function Dashboard({
               <span>
                 <strong>{invoice.documentNumber}</strong> · {describeBooking(invoice.booking)}
               </span>
-              <button type="button" onClick={() => void copyLink(invoice.payUrl)}>
-                Copy link
-              </button>
+              <span className="actions">
+                <a href={invoice.payUrl} target="_blank" rel="noreferrer">
+                  Pay link
+                </a>
+                <button type="button" onClick={() => void copyLink(invoice.payUrl)}>
+                  Copy link
+                </button>
+              </span>
             </li>
           ))}
         </ul>
@@ -419,24 +424,34 @@ function Dashboard({
             Sign out
           </button>
           {!isConfirmingDisconnect && (
-            <button type="button" className="danger" disabled={isBusy} onClick={() => setIsConfirmingDisconnect(true)}>
+            <button
+              type="button"
+              className="danger"
+              disabled={isBusy}
+              onClick={() => {
+                // The unbooked list must be current: it is the merchant's last view of it.
+                setListing(undefined);
+                setIsConfirmingDisconnect(true);
+                void run(loadListing);
+              }}
+            >
               Disconnect
             </button>
           )}
         </div>
         {isConfirmingDisconnect && (
           <div className="confirm">
-            {listing && listing.unbooked.length > 0 ? (
+            {!listing && <p role="status">Loading the payments not recorded yet…</p>}
+            {listing && listing.unbooked.length > 0 && (
               <>
                 <p role="alert">These payments are not recorded in Holded yet. Record the refused ones by hand:</p>
                 <BookingRows bookings={listing.unbooked} busy={isBusy} />
               </>
-            ) : (
-              <p>Every payment is recorded in Holded.</p>
             )}
+            {listing?.unbooked.length === 0 && <p>Every payment is recorded in Holded.</p>}
             <p>Pay links stop working at once. Late payments are still recorded for 30 days.</p>
             <div className="actions">
-              <button type="button" className="danger" disabled={isBusy} onClick={() => void run(async () => {
+              <button type="button" className="danger" disabled={isBusy || !listing} onClick={() => void run(async () => {
                 await request("connection", { method: "DELETE" });
                 onSignedOut(`Disconnected. ${revokeHint}`);
               })}>
