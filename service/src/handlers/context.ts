@@ -1,0 +1,32 @@
+import { createSecrets } from "../crypto/secrets.ts";
+import { createConnections } from "../db/connections.ts";
+import { createInvoices } from "../db/invoices.ts";
+import type { AppTable } from "../db/table.ts";
+import { Deadline } from "../deadline.ts";
+import type { Env } from "../env.ts";
+import { createHoldedClient } from "../holded/client.ts";
+import { buildMoneiUserAgent } from "../monei/userAgent.ts";
+import { createSessions } from "../session.ts";
+
+export function createAppContext(env: Env, table: AppTable) {
+  const secrets = createSecrets(env);
+  const userAgent = buildMoneiUserAgent();
+  return {
+    env,
+    secrets,
+    connections: createConnections(table),
+    invoices: createInvoices(table),
+    sessions: createSessions(secrets),
+    openHolded: (apiKey: string, deadline: Deadline) =>
+      createHoldedClient({ apiKey, baseUrl: env.HOLDED_API_URL, userAgent, deadline }),
+  };
+}
+
+export type AppContext = ReturnType<typeof createAppContext>;
+
+// HTTP API stops a request at 30 s; a sign-in or a key check makes several Holded calls.
+const REQUEST_BUDGET_MS = 25_000;
+
+export function createRequestDeadline() {
+  return new Deadline(REQUEST_BUDGET_MS);
+}

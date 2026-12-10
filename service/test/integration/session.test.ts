@@ -1,0 +1,107 @@
+import nock from "nock";
+import { expect, it } from "vitest";
+import {
+  buildOurUrl,
+  holded,
+  mockAllowed,
+  mockWebhookList,
+  moneiApi,
+  useApiServer,
+} from "./apiServer.ts";
+
+const { call, seedConnection, connections, secrets, sessions } = useApiServer();
+
+const holdedKey = "holded-session-key";
+
+async function readSetCookieConnection(response: Response) {
+  const setCookie = response.headers.get("set-cookie");
+  return setCookie ? sessions.readSessionCookie(setCookie.split(";")[0]) : undefined;
+}
+
+it("signs in with a Holded key whose webhook list holds ours", async () => {
+  const { connectionId } = await seedConnection({ webhook: { id: "6b1b00000000000000000001", secret: "whsec_a" } });
+  mockWebhookList(holded(holdedKey), [
+    { id: "6b1b00000000000000000009", url: "https://other.example.com/hooks" },
+    { id: "6b1b00000000000000000001", url: buildOurUrl(connectionId) },
+  ]);
+
+  const response = await call("POST", "/api/session", { body: { holdedKey } });
+
+  expect(response.status).toBe(204);
+  expect(await readSetCookieConnection(response)).toBe(connectionId);
+});
+
+it.each([
+  ["a disconnected connection", "disconnected"],
+  ["a purged connection", "purged"],
+])("refuses a Holded key whose list holds only a webhook of %s", async (_case, state) => {
+  const webhookId = "6b1b00000000000000000002";
+  let connectionId = "0b8f3c1e-5a2d-4e6f-9a7b-1c2d3e4f5a6b";
+  if (state === "disconnected") {
+    ({ connectionId } = await seedConnection({ webhook: { id: webhookId, secret: "whsec_b" } }));
+    await connections.disconnect(connectionId);
+  }
+  mockWebhookList(holded(holdedKey), [{ id: webhookId, url: buildOurUrl(connectionId) }]);
+
+  const response = await call("POST", "/api/session", { body: { holdedKey } });
+
+  expect(response.status).toBe(401);
+  expect(response.headers.get("set-cookie")).toBeNull();
+});
+
+// The connection id is in every pay link: another Holded account can point a webhook at it.
+it("refuses a Holded key whose webhook has our URL for the victim's connection but another id", async () => {
+  const { connectionId } = await seedConnection({ webhook: { id: "6b1b00000000000000000003", secret: "whsec_c" } });
+  mockWebhookList(holded("holded-attacker-key"), [
+    { id: "6b1b0000000000000000000a", url: buildOurUrl(connectionId) },
+  ]);
+
+  const response = await call("POST", "/api/session", { body: { holdedKey: "holded-attacker-key" } });
+
+  expect(response.status).toBe(401);
+  expect(response.headers.get("set-cookie")).toBeNull();
+});
+
+it("refuses a MONEI key that MONEI refuses", async () => {
+  await seedConnection({ moneiAccountId: "acct-refused-key" });
+  nock(moneiApi)
+    .get("/v1/allowed-payment-methods")
+    .reply(401, { status: "ERROR", statusCode: 401, message: "Unauthorized" });
+
+  const response = await call("POST", "/api/session", { body: { moneiKey: "pk_test_revoked" } });
+
+  expect(response.status).toBe(401);
+  expect(response.headers.get("set-cookie")).toBeNull();
+});
+
+it("refuses a pk_test_ key that MONEI reports as live", async () => {
+  await seedConnection({ moneiAccountId: "acct-mode-mismatch", mode: "live" });
+  mockAllowed("acct-mode-mismatch", true);
+
+  const response = await call("POST", "/api/session", { body: { moneiKey: "pk_test_mislabelled" } });
+
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: "The MONEI account mode does not match the API key." });
+});
+
+it("signs in with a MONEI key and keeps the stored key", async () => {
+  const { connectionId } = await seedConnection({
+    moneiAccountId: "acct-sign-in",
+    moneiKey: "pk_test_stored_key",
+  });
+  mockAllowed("acct-sign-in");
+
+  const response = await call("POST", "/api/session", { body: { moneiKey: "pk_test_other_key" } });
+
+  expect(response.status).toBe(204);
+  expect(await readSetCookieConnection(response)).toBe(connectionId);
+  const stored = await connections.get(connectionId);
+  expect(await secrets.decrypt(stored?.moneiKey ?? "")).toBe("pk_test_stored_key");
+});
+
+it("signs out with an expired session cookie", async () => {
+  const response = await call("DELETE", "/api/session");
+
+  expect(response.status).toBe(204);
+  expect(response.headers.get("set-cookie")).toContain("__Host-holded-session=; Max-Age=0");
+});

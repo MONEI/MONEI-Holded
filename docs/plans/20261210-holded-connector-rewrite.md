@@ -361,16 +361,16 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 ### Task 10: Manual connect, session and connection API
 
 **Files:**
-- Create: `service/src/handlers/{session,connection,treasuries}.ts`, `service/src/connection/{holdedChecks,create,health}.ts`, `service/src/http/writeGuard.ts`
-- Modify: `service/src/entries/router.ts`
-- Create: `service/test/integration/{session,connection-api,auth,write-guard}.test.ts`
+- Create: `service/src/handlers/{session,connection,treasuries}.ts`, `service/src/connection/{holdedChecks,create,health}.ts`, `service/src/http/writeGuard.ts`, ➕ `service/src/handlers/context.ts` (shared request context), `service/src/http/respond.ts` (JSON replies, body read, upstream failure answer)
+- Modify: `service/src/entries/router.ts`, ➕ `service/src/session.ts` (sign-out cookie), `service/src/monei/credentials.ts` (shared MONEI key check), `service/test/unit/session.test.ts`
+- Create: `service/test/integration/{session,connection-api,auth,write-guard}.test.ts`, ➕ `service/test/integration/apiServer.ts` (server, table and nock helpers)
 
 - ➕ Task 7: `createSessions(secrets)` returns `createSessionCookie` and `readSessionCookie(cookieHeader)` (returns the `connectionId` or `undefined`); the cookie is `__Host-holded-session` with `Path=/`. Sign out needs its own expiring `Set-Cookie`.
 
-- [ ] `writeGuard.ts`, for the routes listed in the Write guard paragraph
-- [ ] `holdedChecks.ts` (probes and the webhook rule, with an optional connection to exclude), `create.ts` (connection creation, shared with Task 15) and `health.ts` (the health check and the webhook recreate, shared with Task 14)
-- [ ] `POST /api/connection` (manual connect), `POST|DELETE /api/session`, `GET|PUT|DELETE /api/connection` (soft disconnect), `POST /api/connection/webhook`, `GET /api/treasuries`, as in the Solution Overview
-- [ ] write integration tests:
+- [x] `writeGuard.ts`, for the routes listed in the Write guard paragraph
+- [x] `holdedChecks.ts` (probes and the webhook rule, with an optional connection to exclude), `create.ts` (connection creation, shared with Task 15) and `health.ts` (the webhook recreate; ⚠️ the daily health check moved to Task 14, which is its only caller and has its tests)
+- [x] `POST /api/connection` (manual connect), `POST|DELETE /api/session`, `GET|PUT|DELETE /api/connection` (soft disconnect), `POST /api/connection/webhook`, `GET /api/treasuries`, as in the Solution Overview
+- [x] write integration tests:
   - `auth.test.ts`: one `.each` over every session route registered so far answers 401 without a session (later tasks add theirs); a valid cookie of a disconnected connection gets 401 on `GET` and `PUT /api/connection`
   - `write-guard.test.ts` on `POST /api/session`, every bypass form once: a wrong Origin, `<PUBLIC_BASE_URL>.evil.test`, no Origin and `Origin: null` → 403; the exact Origin passes. Then one `.each` wiring row per other guarded route (wrong Origin → 403)
   - manual connect: creates the connection, the guard and the webhook, and returns a working session cookie (`GET /api/connection` → 200); a `mk_` key is refused; a Holded key that fails a read or the write probe is refused with the scope named; a MONEI account that is already connected is refused with the "already connected" message and no webhook is created; ours for another active connection refuses; one with our URL for a disconnected or unknown connection is deleted; webhooks to a foreign URL, to `<host>.evil.test` and to our host with another path are left alone; a Holded 409 (`webhook-conflict.json`) and 422 keep the connection with `health.webhook: missing`, sign the merchant in and show the reason (for the 409, the event named in the message)
@@ -379,9 +379,11 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
   - `GET /api/connection`: the response holds neither key, nor `webhookSecret`, nor any ciphertext (copy saleor "keeps the full key and ciphertext out of the configuration list"); a `getAllowed` 401 shows the MONEI key warning; `GET /api/treasuries` returns the fixture's accounts
   - recreate: on a connection with `health.webhook: missing`, `POST /api/connection/webhook` deletes a webhook with our URL and a wrong `id`, creates one to the same `connectionId`, stores the new id, sets `webhook: ok`, and the earlier pay token still resolves
   - disconnect: makes no MONEI call; sets `disconnectedAt` and frees the account (a new connect succeeds); a webhook DELETE 503 still disconnects
-- [ ] run tests; they must pass
+  - ➕ recreate when the connection's own webhook (URL and stored `id`) is already there creates none (else Holded answers 409 for our own webhook); sign out sends the expiring cookie
+- [x] run tests; they must pass
 - ➕ (Task 9) the 409 event comes from `HoldedError.event` (the client drops the body); a 403 scope from `HoldedError.scope`. Holded refuses a webhook URL that is not public (422, also a `.test` host), so tests nock it and e2e needs the tunnel
 - ➕ (Task 8) the manual connect, `POST /api/session {moneiKey}` and `PUT /api/connection {moneiKey}` share one function: `readMoneiKeyMode` (refuse `undefined`), then `createMoneiClient(key).getAllowed()`, then check that `livemode` matches the prefix mode (saleor `manualCredential.ts`)
+- ➕ Interface (Task 10): `createRouter({env, table})` (Task 16 entries call it); routes are a path → method map in `router.ts`, each `requireSameOrigin(handler)` (write guard, checked before the body and the session) or `allowAnyOrigin(handler)`; `requireSession(handler)` gives `(request, ctx, connection)` and answers 401 for a missing session or a disconnected connection. `AppContext` (`handlers/context.ts`): `{env, secrets, connections, invoices, sessions, openHolded(apiKey, deadline)}`; `createRequestDeadline()` = 25 s. `http/respond.ts`: `respondJson`, `respondNoContent`, `fail`, `readBody`, `failUpstream(event, ids, error)` (Holded `retryable`/`monthLimit` → 503, other `HoldedError` → 502, MONEI → 502, else rethrow). `monei/credentials.ts` `verifyMoneiKey(key, deadline?)` → `{accountId, mode}` or `{error}` (a refused key; outages throw). `connection/holdedChecks.ts`: `checkHoldedKey(holded, ctx, {excludeConnectionId?})` → `{error}` or `undefined`; `listOurWebhooks` → `[{webhookId, connectionId, isActive}]`; `clearStaleWebhooks(holded, ctx, connectionId?)`; `readKeyRefusal(error)`; `buildWebhookUrl(publicBaseUrl, connectionId)`. `connection/health.ts` `setUpWebhook(connectionId, holded, ctx)` → `{error?}`, never throws. `connection/create.ts` `createConnection(fields, holded, ctx)` → `{alreadyConnected: true}` or `{connectionId, webhookError?}`. `sessions.buildSignOutCookie()`. Tests: `useApiServer()` in `test/integration/apiServer.ts` (server, table, `call`, `seedConnection`, `buildCookie`) and nock helpers (`holded(key)`, `mockProbes`, `mockWebhookList`, `mockAllowed`).
 
 ### Task 11: Holded webhook route
 
@@ -471,6 +473,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Modify: `service/src/entries/router.ts`, `service/package.json` (UI dependencies), `pnpm-lock.yaml`, `package.json` (typecheck adds `service/ui`)
 - Create: `service/test/integration/{sweep,invoices-api}.test.ts`
 
+- ➕ (Task 10) the daily health check is not written yet: add it to `service/src/connection/health.ts` (`getWebhook(webhookId)`: disabled → enable and keep `disabledAt`; 404 → `missing`; 401 → `holdedKey: invalid`; 200 → both `ok`; every write through `connections.setHealth` with the ciphertext the check used). `setUpWebhook` there is the Recreate step.
 - [ ] `runSweep(now)`, as in the Solution Overview (due bookings per connection, daily health, purges)
 - [ ] UI (saleor style): sign in (Holded key, or MONEI key); new connection (Holded key, Live or Test, then Connect with MONEI, or "use an API key"); treasury picker; MONEI key replace; test-mode banner; warnings for the MONEI key check, `health.webhook` (disabled, missing with "Recreate webhook") and `health.holdedKey`; invoices list with Copy link and booking state ("waiting for the Holded quota reset" on such rows); "Needs attention" with Retry for `failed`; "Previous connection" bookings with their purge date; Disconnect (shows the unbooked list first, then the revoke-key hint). Until Task 15 the Connect buttons are hidden
 - [ ] `GET /api/invoices`: our rows only, no MONEI or Holded call
@@ -490,6 +493,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/test/integration/connect.test.ts`
 
 - [ ] `POST /api/connect/start`, as in the Connect flow: Holded checks for a new connection, Connect state with `mode` and `holdedKey` or `connectionId`, the nonce cookie on this response, the broker URL in the body
+- ➕ (Task 10) `createConnection(fields, holded, ctx)` has no deadline rule yet: add the 6 s rule there (skip `setUpWebhook` when `deadline.remainingMs` < 6000 and return a `webhookError`), passing the callback's `Deadline`; refuse an already connected account with the same text as the manual connect ("This MONEI account is already connected. Sign in instead."); register the routes with `requireSameOrigin` / `allowAnyOrigin` in `router.ts`.
 - [ ] `GET /api/connect/callback`, as in the Connect flow: nonce, consume once, exchange, the chosen mode's offer only, new connection through `connection/create.ts` or Reconnect through `STATE#.connectionId`, the 20 s exchange limit and the 6 s webhook rule
 - [ ] write integration tests, copying the saleor `connect.test.ts` cases that apply (expired state, reused state, missing or wrong nonce, broker error, "exchanges the code only once when two callbacks arrive concurrently"), plus:
   - start sets `__Host-holded-connect-<state>` with `SameSite=Lax`; two open states (two starts) both finish, each callback using and clearing only its own cookie; a Holded key that fails the checks never reaches the broker; Reconnect start without a session gets 401

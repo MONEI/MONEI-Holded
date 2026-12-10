@@ -1,0 +1,384 @@
+import { randomUUID } from "node:crypto";
+import nock from "nock";
+import { describe, expect, it } from "vitest";
+import { createPayLinks } from "../../src/payLink.ts";
+import {
+  buildOurUrl,
+  holded,
+  holdedApi,
+  mockAllowed,
+  mockProbes,
+  mockWebhookList,
+  moneiApi,
+  publicBaseUrl,
+  readFixture,
+  useApiServer,
+} from "./apiServer.ts";
+
+const { call, seedConnection, buildCookie, connections, invoices, secrets } = useApiServer();
+const payLinks = createPayLinks(secrets);
+
+const holdedKey = "holded-connect-key";
+const moneiKey = "pk_test_connect_key";
+const anotherConnection =
+  "Another MONEI connection (maybe in test mode) uses this Holded account. Sign in and disconnect it first.";
+const invoiceId = "6b1ae08e8f2124474a0fda3b";
+
+function mockWebhookCreate(scope: nock.Scope, id = "6b1b000000000000000000c1") {
+  return scope
+    .post("/api/v2/webhooks")
+    .reply(201, { ...readFixture("webhook-create.json").body, id, secret: "whsec_created_in_test" });
+}
+
+async function readCookie(response: Response) {
+  return response.headers.get("set-cookie")?.split(";")[0];
+}
+
+describe("manual connect", () => {
+  it("creates the connection, the guard and the webhook, and signs the merchant in", async () => {
+    const accountId = `acct-${randomUUID()}`;
+    mockAllowed(accountId);
+    const scope = holded(holdedKey);
+    mockProbes(scope);
+    mockWebhookList(scope, []);
+    mockWebhookList(scope, []);
+    let webhookRequest: unknown;
+    scope.post("/api/v2/webhooks", (body) => {
+      webhookRequest = body;
+      return true;
+    }).reply(201, { ...readFixture("webhook-create.json").body, id: "6b1b000000000000000000c1", secret: "whsec_x" });
+
+    const response = await call("POST", "/api/connection", { body: { holdedKey, moneiKey } });
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({});
+    const connection = await connections.getByAccount(accountId);
+    expect(connection).toMatchObject({ mode: "test", webhookId: "6b1b000000000000000000c1", health: { webhook: "ok" } });
+    expect(webhookRequest).toEqual({
+      url: `${publicBaseUrl}/api/webhooks/holded/${connection?.connectionId}`,
+      events: ["invoice.approve", "invoice.create", "invoice.update", "invoice.delete"],
+    });
+    expect(scope.isDone()).toBe(true);
+
+    mockAllowed(accountId);
+    const read = await call("GET", "/api/connection", { cookie: await readCookie(response) });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ connectionId: connection?.connectionId });
+  });
+
+  it("refuses an mk_ key", async () => {
+    const response = await call("POST", "/api/connection", { body: { holdedKey, moneiKey: "mk_test_restricted" } });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Use a MONEI API key that starts with pk_test_ or pk_live_." });
+  });
+
+  // The write probe is the only check of the write scope; the read probes cannot catch its loss.
+  it.each([
+    ["a read", "invoice", "error-missing-read-scope.json", "sales:invoices.read"],
+    ["the write", "payment", "error-missing-write-scope.json", "sales:invoices.write"],
+  ] as const)("refuses a Holded key that fails %s probe, naming the scope", async (_case, probe, fixture, scope) => {
+    mockAllowed(`acct-${randomUUID()}`);
+    mockProbes(holded(holdedKey), { probe, fixture });
+
+    const response = await call("POST", "/api/connection", { body: { holdedKey, moneiKey } });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: `The Holded API key needs the ${scope} permission.` });
+  });
+
+  it("refuses an already connected MONEI account and creates no webhook", async () => {
+    const { moneiAccountId } = await seedConnection();
+    mockAllowed(moneiAccountId);
+    const create = mockWebhookCreate(holded(holdedKey));
+
+    const response = await call("POST", "/api/connection", { body: { holdedKey, moneiKey } });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "This MONEI account is already connected. Sign in instead." });
+    expect(create.isDone()).toBe(false);
+  });
+
+  it("refuses a Holded account whose webhook belongs to another active connection", async () => {
+    const other = await seedConnection({ webhook: { id: "6b1b000000000000000000d1", secret: "whsec_d" } });
+    const accountId = `acct-${randomUUID()}`;
+    mockAllowed(accountId);
+    const scope = holded(holdedKey);
+    mockProbes(scope);
+    mockWebhookList(scope, [{ id: "6b1b000000000000000000d1", url: buildOurUrl(other.connectionId) }]);
+    const create = mockWebhookCreate(scope);
+
+    const response = await call("POST", "/api/connection", { body: { holdedKey, moneiKey } });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: anotherConnection });
+    expect(create.isDone()).toBe(false);
+    expect(await connections.getByAccount(accountId)).toBeUndefined();
+  });
+
+  it("deletes our stale webhooks and leaves every other webhook alone", async () => {
+    const disconnected = await seedConnection({ webhook: { id: "6b1b000000000000000000e1", secret: "whsec_e" } });
+    await connections.disconnect(disconnected.connectionId);
+    const active = await seedConnection({ webhook: { id: "6b1b000000000000000000e2", secret: "whsec_f" } });
+    const stale = [
+      { id: "6b1b000000000000000000e1", url: buildOurUrl(disconnected.connectionId) },
+      { id: "6b1b000000000000000000e3", url: buildOurUrl(randomUUID()) },
+      // Our URL for an active connection, but not the id it stored.
+      { id: "6b1b000000000000000000e4", url: buildOurUrl(active.connectionId) },
+    ];
+    const foreign = [
+      { id: "6b1b000000000000000000f1", url: "https://other.example.com/hooks/holded" },
+      { id: "6b1b000000000000000000f2", url: `${publicBaseUrl}.evil.test/api/webhooks/holded/${active.connectionId}` },
+      { id: "6b1b000000000000000000f3", url: `${buildOurUrl(active.connectionId)}/extra` },
+    ];
+    mockAllowed(`acct-${randomUUID()}`);
+    const scope = holded(holdedKey);
+    mockProbes(scope);
+    mockWebhookList(scope, [...stale, ...foreign]);
+    for (const { id } of stale) scope.delete(`/api/v2/webhooks/${id}`).reply(204);
+    mockWebhookList(scope, foreign);
+    mockWebhookCreate(scope);
+    const foreignDeletes = foreign.map(({ id }) => nock(holdedApi).delete(`/api/v2/webhooks/${id}`).reply(204));
+
+    const response = await call("POST", "/api/connection", { body: { holdedKey, moneiKey } });
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({});
+    expect(scope.isDone()).toBe(true);
+    expect(foreignDeletes.map((mock) => mock.isDone())).toEqual([false, false, false]);
+  });
+
+  it.each([
+    ["409", "webhook-conflict.json", 'Another Holded integration already receives "invoice.create".'],
+    ["422", undefined, "Holded refused the webhook address."],
+  ])("keeps the connection on a webhook %s and signs the merchant in", async (_case, fixture, reason) => {
+    const accountId = `acct-${randomUUID()}`;
+    mockAllowed(accountId);
+    const scope = holded(holdedKey);
+    mockProbes(scope);
+    mockWebhookList(scope, []);
+    mockWebhookList(scope, []);
+    const reply = fixture
+      ? readFixture(fixture)
+      : { status: 422, body: { message: "The URL is not allowed. Only publicly accessible URLs are accepted." } };
+    scope.post("/api/v2/webhooks").reply(reply.status, reply.body);
+
+    const response = await call("POST", "/api/connection", { body: { holdedKey, moneiKey } });
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ webhookError: reason });
+    const connection = await connections.getByAccount(accountId);
+    expect(connection?.health.webhook).toBe("missing");
+    expect(await readCookie(response)).toMatch(/^__Host-holded-session=.+/);
+  });
+});
+
+describe("PUT /api/connection", () => {
+  it("replaces the MONEI key with a key of the same account", async () => {
+    const { connectionId, moneiAccountId } = await seedConnection({ moneiKey: "pk_test_old" });
+    mockAllowed(moneiAccountId);
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { moneiKey: "pk_test_new" },
+    });
+
+    expect(response.status).toBe(204);
+    expect(await secrets.decrypt((await connections.get(connectionId))?.moneiKey ?? "")).toBe("pk_test_new");
+  });
+
+  it("refuses a MONEI key of another account", async () => {
+    const { connectionId } = await seedConnection({ moneiKey: "pk_test_old" });
+    mockAllowed("acct-someone-else");
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { moneiKey: "pk_test_foreign" },
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "This MONEI API key belongs to another MONEI account." });
+    expect(await secrets.decrypt((await connections.get(connectionId))?.moneiKey ?? "")).toBe("pk_test_old");
+  });
+
+  it("refuses a Holded key that cannot see our webhook", async () => {
+    const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000a1", secret: "whsec_g" } });
+    const scope = holded("holded-other-company");
+    mockProbes(scope);
+    mockWebhookList(scope, []);
+    scope.get("/api/v2/webhooks/6b1b000000000000000000a1").reply(404, readFixture("webhook-not-found.json").body);
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { holdedKey: "holded-other-company" },
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "This Holded API key belongs to another Holded company." });
+    expect(await secrets.decrypt((await connections.get(connectionId))?.holdedKey ?? "")).toBe("holded-seeded-key");
+  });
+
+  it.each([
+    ["accepts a key that reads our newest invoice", 200, 204],
+    ["refuses a key that gets 404 on it", 404, 400],
+  ])("with the webhook missing, %s", async (_case, holdedStatus, status) => {
+    const { connectionId } = await seedConnection();
+    await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");
+    const scope = holded("holded-new-key");
+    mockProbes(scope);
+    mockWebhookList(scope, []);
+    scope
+      .get(`/api/v2/invoices/${invoiceId}`)
+      .reply(holdedStatus, readFixture(holdedStatus === 200 ? "invoice-partial.json" : "invoice-not-found.json").body);
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { holdedKey: "holded-new-key" },
+    });
+
+    expect(response.status).toBe(status);
+    expect(scope.isDone()).toBe(true);
+  });
+
+  it("keeps the connection and its webhook when the Holded key changes, and marks the key healthy", async () => {
+    const webhookId = "6b1b000000000000000000a2";
+    const { connectionId } = await seedConnection({ webhook: { id: webhookId, secret: "whsec_h" } });
+    const before = await connections.get(connectionId);
+    await connections.setHealth(connectionId, before?.holdedKey ?? "", { holdedKey: "invalid" });
+    const token = await payLinks.createPayToken({ connectionId, invoiceId });
+    const scope = holded("holded-replacement-key");
+    mockProbes(scope);
+    mockWebhookList(scope, [{ id: webhookId, url: buildOurUrl(connectionId) }]);
+    scope.get(`/api/v2/webhooks/${webhookId}`).reply(200, readFixture("webhook-get.json").body);
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { holdedKey: "holded-replacement-key" },
+    });
+
+    expect(response.status).toBe(204);
+    const after = await connections.get(connectionId);
+    expect(after).toMatchObject({ webhookId, health: { holdedKey: "ok" } });
+    expect(after?.disconnectedAt).toBeUndefined();
+    expect(await secrets.decrypt(after?.holdedKey ?? "")).toBe("holded-replacement-key");
+    expect(await payLinks.readPayToken(token)).toEqual({ connectionId, invoiceId });
+  });
+});
+
+describe("GET /api/connection", () => {
+  it("keeps the keys, the webhook secret and every ciphertext out of the view", async () => {
+    const { connectionId, moneiAccountId } = await seedConnection({
+      moneiKey: "pk_test_view_leak_check",
+      holdedKey: "holded-view-leak-check",
+      webhook: { id: "6b1b000000000000000000b1", secret: "whsec_view_leak_check" },
+    });
+    mockAllowed(moneiAccountId);
+
+    const response = await call("GET", "/api/connection", { cookie: await buildCookie(connectionId) });
+
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(JSON.parse(text)).toEqual({
+      connectionId,
+      moneiAccountId,
+      mode: "test",
+      health: { webhook: "ok", holdedKey: "ok", checkedAt: expect.any(Number) },
+      moneiKey: "ok",
+    });
+    const stored = await connections.get(connectionId);
+    for (const secret of [
+      "pk_test_view_leak_check",
+      "holded-view-leak-check",
+      "whsec_view_leak_check",
+      stored?.moneiKey,
+      stored?.holdedKey,
+      stored?.webhookSecret,
+    ]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it("warns when MONEI refuses the stored key", async () => {
+    const { connectionId } = await seedConnection();
+    nock(moneiApi)
+      .get("/v1/allowed-payment-methods")
+      .reply(401, { status: "ERROR", statusCode: 401, message: "Unauthorized" });
+
+    const response = await call("GET", "/api/connection", { cookie: await buildCookie(connectionId) });
+
+    expect(await response.json()).toMatchObject({ moneiKey: "refused" });
+  });
+
+  it("lists the Holded treasury accounts", async () => {
+    const { connectionId } = await seedConnection();
+    const scope = holded("holded-seeded-key");
+    scope.get("/api/v2/treasury/accounts").reply(200, readFixture("treasury-accounts.spec.json").body);
+
+    const response = await call("GET", "/api/treasuries", { cookie: await buildCookie(connectionId) });
+
+    expect(await response.json()).toEqual({
+      treasuries: [{ id: "507f1f77bcf86cd799439011", name: "Main bank account" }],
+    });
+  });
+});
+
+describe("POST /api/connection/webhook", () => {
+  it("replaces a missing webhook for the same connection and deletes a stray one", async () => {
+    const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000c0", secret: "whsec_i" } });
+    const stored = await connections.get(connectionId);
+    await connections.setHealth(connectionId, stored?.holdedKey ?? "", { webhook: "missing" });
+    const token = await payLinks.createPayToken({ connectionId, invoiceId });
+    const scope = holded("holded-seeded-key");
+    mockWebhookList(scope, [{ id: "6b1b000000000000000000c9", url: buildOurUrl(connectionId) }]);
+    scope.delete("/api/v2/webhooks/6b1b000000000000000000c9").reply(204);
+    let webhookUrl: unknown;
+    scope.post("/api/v2/webhooks", (body) => {
+      webhookUrl = body.url;
+      return true;
+    }).reply(201, { ...readFixture("webhook-create.json").body, id: "6b1b000000000000000000c2", secret: "whsec_j" });
+
+    const response = await call("POST", "/api/connection/webhook", { cookie: await buildCookie(connectionId) });
+
+    expect(response.status).toBe(204);
+    expect(scope.isDone()).toBe(true);
+    expect(webhookUrl).toBe(buildOurUrl(connectionId));
+    expect(await connections.get(connectionId)).toMatchObject({
+      webhookId: "6b1b000000000000000000c2",
+      health: { webhook: "ok" },
+    });
+    expect(await payLinks.readPayToken(token)).toEqual({ connectionId, invoiceId });
+  });
+
+  // A second press would otherwise get Holded's 409 for our own webhook.
+  it("creates nothing when the connection's own webhook is there", async () => {
+    const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000c3", secret: "whsec_k" } });
+    const scope = holded("holded-seeded-key");
+    mockWebhookList(scope, [{ id: "6b1b000000000000000000c3", url: buildOurUrl(connectionId) }]);
+    const create = mockWebhookCreate(scope);
+
+    const response = await call("POST", "/api/connection/webhook", { cookie: await buildCookie(connectionId) });
+
+    expect(response.status).toBe(204);
+    expect(create.isDone()).toBe(false);
+  });
+});
+
+describe("DELETE /api/connection", () => {
+  it("disconnects without a MONEI call and frees the account, even when the webhook delete fails", async () => {
+    const { connectionId, moneiAccountId } = await seedConnection({
+      webhook: { id: "6b1b000000000000000000d9", secret: "whsec_l" },
+    });
+    const monei = nock(moneiApi).get(/.*/).reply(200, {}).post(/.*/).reply(200, {});
+    const remove = holded("holded-seeded-key").delete("/api/v2/webhooks/6b1b000000000000000000d9").reply(503);
+
+    const response = await call("DELETE", "/api/connection", { cookie: await buildCookie(connectionId) });
+
+    expect(response.status).toBe(204);
+    expect(remove.isDone()).toBe(true);
+    expect(monei.isDone()).toBe(false);
+    expect((await connections.get(connectionId))?.disconnectedAt).toEqual(expect.any(Number));
+    expect(await connections.create({ moneiAccountId, mode: "test", moneiKey: "enc", holdedKey: "enc" })).toEqual(
+      expect.any(String),
+    );
+  });
+});

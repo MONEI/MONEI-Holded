@@ -5,6 +5,8 @@ import { readSignedValue, signValue } from "./crypto/signedValue.ts";
 const cookieName = "__Host-holded-session";
 const maxAgeSeconds = 12 * 60 * 60;
 
+const cookieAttributes = "Path=/; HttpOnly; Secure; SameSite=Strict";
+
 const sessionPayload = z.object({ connectionId: z.string().min(1), exp: z.number() });
 
 export function createSessions(secrets: ReturnType<typeof createSecrets>) {
@@ -15,7 +17,11 @@ export function createSessions(secrets: ReturnType<typeof createSecrets>) {
         connectionId,
         exp: Date.now() + maxAgeSeconds * 1000,
       });
-      return `${cookieName}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=Strict`;
+      return `${cookieName}=${value}; Max-Age=${maxAgeSeconds}; ${cookieAttributes}`;
+    },
+    /** Browsers drop a `__Host-` cookie only when the clearing cookie repeats its attributes. */
+    buildSignOutCookie(): string {
+      return `${cookieName}=; Max-Age=0; ${cookieAttributes}`;
     },
     /** The session's `connectionId` from a `Cookie` header, or `undefined`. Never throws. */
     async readSessionCookie(header: string | null): Promise<string | undefined> {

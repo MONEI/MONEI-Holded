@@ -3,7 +3,7 @@ import { createSecrets } from "../../src/crypto/secrets.ts";
 import { readEnv } from "../../src/env.ts";
 import { createSessions } from "../../src/session.ts";
 
-const { createSessionCookie, readSessionCookie } = createSessions(
+const { createSessionCookie, readSessionCookie, buildSignOutCookie } = createSessions(
   createSecrets(
     readEnv({
       STAGE: "local",
@@ -60,4 +60,11 @@ it("refuses a changed cookie", async () => {
   expect(
     await readSessionCookie(`${name}=${bytes.toString("base64url")}.${mac}`),
   ).toBeUndefined();
+});
+
+// A browser keeps a `__Host-` cookie unless the clearing cookie has the same name, Path=/ and Secure.
+it("signs out with an expired cookie of the same name and attributes", () => {
+  expect(buildSignOutCookie()).toBe(
+    "__Host-holded-session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict",
+  );
 });
