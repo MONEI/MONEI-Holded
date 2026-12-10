@@ -196,20 +196,35 @@ describe("stale payment cancel", () => {
     expect((await invoices.get(connectionId, invoiceId))?.holded).toBeUndefined();
   });
 
-  it("makes no Holded call when the current payment is already paid (the update our booking fires)", async () => {
+  it("answers 200 with no Holded call to the update our booking fires while it holds the lock", async () => {
     const connectionId = await seedWebhookConnection();
     await seedInvoiceWithPayment(connectionId);
     const read = mockPayment("SUCCEEDED", 123456);
+    const lock = await locks.take(connectionId, invoiceId);
 
     const response = await send(connectionId, readWebhook("invoice-update-after-payment.json"));
 
     expect(response.status).toBe(200);
     expect(read.isDone()).toBe(true);
+    await lock?.release();
+  });
+
+  it("leaves the PENDING payment when the re-read gets a Holded 401", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    mockPayment("PENDING", 123456);
+    const reread = mockInvoice("error-invalid-key.json");
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(200);
+    expect(reread.isDone()).toBe(true);
   });
 
   it("answers 503 while the invoice lock is held", async () => {
     const connectionId = await seedWebhookConnection();
     await seedInvoiceWithPayment(connectionId);
+    mockPayment("PENDING", 123456);
     const lock = await locks.take(connectionId, invoiceId);
 
     const response = await send(connectionId, update());

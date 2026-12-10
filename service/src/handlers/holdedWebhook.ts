@@ -16,9 +16,9 @@ const eventBody = z.object({
   isDraft: z.boolean().nullish(),
 });
 
-const received = () => new Response(null, { status: 200 });
+const respondOk = () => new Response(null, { status: 200 });
 // Holded delivers the event again later.
-const retryLater = () => new Response(null, { status: 503 });
+const respondRetryLater = () => new Response(null, { status: 503 });
 
 function parseJson(text: string): unknown {
   try {
@@ -52,7 +52,7 @@ export async function receiveHoldedWebhook(request: Request, ctx: AppContext, co
   const body = eventBody.safeParse(parseJson(rawBody));
   if (!body.success) {
     log("warning", "holded_webhook_unreadable", { connectionId, event: event ?? undefined });
-    return received();
+    return respondOk();
   }
   const invoiceId = body.data.id;
 
@@ -61,12 +61,12 @@ export async function receiveHoldedWebhook(request: Request, ctx: AppContext, co
     if (body.data.isDraft === false && body.data.documentNumber) {
       await ctx.invoices.upsertFromWebhook(connectionId, invoiceId, body.data.documentNumber);
     }
-    return received();
+    return respondOk();
   }
   if (event === "invoice.update" || event === "invoice.delete") {
     return cancelStalePayment(ctx, connection, invoiceId);
   }
-  return received();
+  return respondOk();
 }
 
 function isPayableAt(invoice: HoldedInvoice, amount: number) {
@@ -84,19 +84,21 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
   const { connectionId } = connection;
   const ids = { connectionId, invoiceId };
   const row = await ctx.invoices.get(connectionId, invoiceId);
-  if (!row) return received();
+  if (!row) return respondOk();
   await ctx.invoices.dropHoldedRead(connectionId, invoiceId);
-  if (!row.paymentId) return received();
+  if (!row.paymentId) return respondOk();
   const paymentId = row.paymentId;
 
-  const lock = await ctx.locks.take(connectionId, invoiceId);
-  if (!lock) return retryLater();
+  let lock: Awaited<ReturnType<AppContext["locks"]["take"]>>;
   try {
     const deadline = createRequestDeadline();
     const monei = createMoneiClient(await ctx.secrets.decrypt(connection.moneiKey), deadline);
     const payment = await monei.getPayment(paymentId);
-    // This includes the update our own booking fires: a paid payment needs no Holded read.
-    if (payment.status !== "PENDING") return received();
+    // Checked before the lock: the update our own booking fires arrives while the booking holds it.
+    if (payment.status !== "PENDING") return respondOk();
+    // A payment that moves on after this read is safe: MONEI refuses to cancel it.
+    lock = await ctx.locks.take(connectionId, invoiceId);
+    if (!lock) return respondRetryLater();
 
     let invoice: HoldedInvoice | undefined;
     try {
@@ -105,11 +107,11 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
       if (!(error instanceof HoldedError)) throw error;
       if (error.kind === "retryable" || error.kind === "monthLimit") {
         log("warning", "holded_webhook_reread_failed", { ...ids, paymentId }, error);
-        return retryLater();
+        return respondRetryLater();
       }
       if (error.status !== 404) {
         log("error", "holded_webhook_reread_failed", { ...ids, paymentId }, error);
-        return received();
+        return respondOk();
       }
     }
     if (invoice) {
@@ -121,21 +123,21 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
         readAt: Date.now(),
         language: invoice.language,
       });
-      if (isPayableAt(invoice, payment.amount)) return received();
+      if (isPayableAt(invoice, payment.amount)) return respondOk();
     }
 
     const result = await monei.cancelPayment(paymentId);
     // A refused cancel means the buyer is confirming the old amount now; leave it.
     if ("refused" in result) log("info", "stale_payment_cancel_refused", { ...ids, paymentId });
-    return received();
+    return respondOk();
   } catch (error) {
     if (error instanceof MoneiAuthError) {
       log("critical", "stale_payment_check_failed", { ...ids, paymentId }, error);
-      return received();
+      return respondOk();
     }
     log("error", "stale_payment_check_failed", { ...ids, paymentId }, error);
-    return retryLater();
+    return respondRetryLater();
   } finally {
-    await lock.release();
+    await lock?.release();
   }
 }
