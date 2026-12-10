@@ -15,7 +15,7 @@ import {
   usePaidInvoice,
 } from "./paidInvoice.ts";
 
-const { call, secrets, invoices, payments, bookings, connections, seedPaidInvoice } = usePaidInvoice();
+const { call, secrets, invoices, payments, bookings, connections, seedPaidInvoice, readLogLevels } = usePaidInvoice();
 const payLinks = createPayLinks(secrets);
 
 /** `contact_id` of `invoice-approved-fr.json`. */
@@ -165,7 +165,10 @@ describe("POST", () => {
       },
     ]);
     expect(await payments.get(connectionId, newPaymentId)).toMatchObject({ invoiceId });
-    expect((await invoices.get(connectionId, invoiceId))?.paymentId).toBe(newPaymentId);
+    const row = await invoices.get(connectionId, invoiceId);
+    expect(row?.paymentId).toBe(newPaymentId);
+    // Later pages, and GETs, follow the invoice language this read stored.
+    expect(row?.language).toBe("en");
   });
 
   it.each([
@@ -193,6 +196,22 @@ describe("POST", () => {
 
     expect(response.headers.get("location")).toBe(`${redirectUrl}?locale=en`);
     expect(holdedCalls).toEqual([]);
+  });
+
+  it("shows payment in progress for a PENDING payment whose next action points back at our completeUrl", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    await seedHoldedRead(connectionId);
+    mockGetPayment(paymentId, {
+      status: "PENDING",
+      amount: 12100,
+      nextAction: { type: "COMPLETE", redirectUrl: `${publicBaseUrl}/api/pay/${token}?return=1` },
+    });
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Pago en curso");
   });
 
   it("creates a new payment from the cached amount after a FAILED one, with no Holded call", async () => {
@@ -258,13 +277,14 @@ describe("POST", () => {
     await seedCurrentPayment(connectionId);
     mockGetPayment(paymentId, { status: "PENDING", amount: 10000 });
     mockHoldedInvoice();
-    mockCancel(paymentId, 400);
+    const cancel = mockCancel(paymentId, 400);
     mockGetPayment(paymentId, { status: "PENDING", amount: 10000 });
     const created = mockCreate();
 
     const response = await pressPay(token);
 
     expect(await response.text()).toContain("Pago en curso");
+    expect(cancel.isDone()).toBe(true);
     expect(created).toEqual([]);
   });
 
@@ -284,16 +304,25 @@ describe("POST", () => {
     expect(created).toHaveLength(1);
   });
 
-  it.each([
-    [`The order "${invoiceId}" has already been paid`, "Contacta con el comercio"],
-    ['Invalid email address at "customer.email"', "No disponible"],
-  ])("answers a create 400 %j with %s", async (message, title) => {
+  it("answers a create 400 for an orderId MONEI already has paid with contact the merchant", async () => {
     const { token } = await seedPayLink();
     mockHoldedInvoice();
     mockContact();
+    const message = `The order "${invoiceId}" has already been paid`;
     nock(moneiApi).post("/v1/payments").reply(400, { status: "ERROR", statusCode: 400, message });
 
-    expect(await (await pressPay(token)).text()).toContain(title);
+    expect(await (await pressPay(token)).text()).toContain("Contacta con el comercio");
+  });
+
+  it("answers another create 400 with not available and logs MONEI's refusal", async () => {
+    const { token } = await seedPayLink();
+    mockHoldedInvoice();
+    mockContact();
+    const message = 'Invalid email address at "customer.email"';
+    nock(moneiApi).post("/v1/payments").reply(400, { status: "ERROR", statusCode: 400, message });
+
+    expect(await (await pressPay(token)).text()).toContain("No disponible");
+    expect(readLogLevels("pay_create_refused")).toEqual(["error"]);
   });
 
   it("shows not available when MONEI refuses the key", async () => {
@@ -305,13 +334,18 @@ describe("POST", () => {
 
     expect(response.status).toBe(503);
     expect(await response.text()).toContain("No disponible");
+    // The one alarm reads critical lines only.
+    expect(readLogLevels("pay_failed")).toEqual(["critical"]);
   });
 
   it("shows not available when Holded answers 503", async () => {
     const { token } = await seedPayLink();
-    holded(holdedKey).get(`/api/v2/invoices/${invoiceId}`).reply(503, { message: "Service Unavailable" });
+    const read = holded(holdedKey).get(`/api/v2/invoices/${invoiceId}`).reply(503, { message: "Service Unavailable" });
 
     expect(await (await pressPay(token)).text()).toContain("No disponible");
+    expect(read.isDone()).toBe(true);
+    // A Holded outage is not ours: no alarm.
+    expect(readLogLevels("pay_failed")).toEqual(["warning"]);
   });
 
   it("cancels the PENDING payment and shows nothing pending when Holded no longer has the invoice", async () => {

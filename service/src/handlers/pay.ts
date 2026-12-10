@@ -38,8 +38,11 @@ function toCustomer(contact: HoldedContact): PaymentCustomer | undefined {
 
 function redirectToPayment(payment: Payment, language: PageLanguage) {
   const redirectUrl = payment.nextAction?.redirectUrl;
-  // A PENDING payment without a redirect is one the buyer is confirming now.
-  if (!redirectUrl) return renderPayPage(language, { kind: "inProgress" });
+  // No redirect, or COMPLETE (the provider answered and MONEI points at our own completeUrl):
+  // the buyer is confirming this payment now.
+  if (!redirectUrl || payment.nextAction?.type === "COMPLETE") {
+    return renderPayPage(language, { kind: "inProgress" });
+  }
   const url = new URL(redirectUrl);
   url.searchParams.set("locale", language);
   return new Response(null, { status: 303, headers: { location: url.toString(), "cache-control": "no-store" } });
