@@ -80,19 +80,19 @@ export async function completeConnect(
   }
 
   if (attempt.connectionId) {
-    const refused = (message: string) =>
+    const refuse = (message: string) =>
       finish({ state: "refused", status: 409, messages: [message] }, { isKeyKept: false });
     const { connectionId } = attempt;
     const connection = await ctx.connections.get(connectionId);
     if (connection && connection.moneiAccountId !== offered.accountId) {
-      return refused("You approved another MONEI account. Reconnect with the account this connection uses.");
+      return refuse("You approved another MONEI account. Reconnect with the account this connection uses.");
     }
     // The update writes only to an active connection.
     const written = connection
       ? await ctx.connections.update(connectionId, { moneiKey: await ctx.secrets.encrypt(offered.apiKey) })
       : "unchanged";
     if (written === "unchanged") {
-      return refused("This connection was disconnected. Start a new connection instead.");
+      return refuse("This connection was disconnected. Start a new connection instead.");
     }
     return finish(
       {
@@ -147,7 +147,8 @@ export function readConnectFailure(error: unknown): ConnectOutcome & { isUnexpec
   return {
     state: "failed",
     status: 500,
-    messages: ["Could not save the MONEI connection. Start Connect again."],
+    // Only a failure after the exchange gets here, so a key may exist.
+    messages: ["Could not save the MONEI connection. Start Connect again.", revokeUnusedKeyHint],
     isUnexpected: true,
   };
 }

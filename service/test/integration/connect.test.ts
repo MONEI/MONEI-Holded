@@ -256,14 +256,17 @@ describe("new connection", () => {
   });
 
   // The request has 25 s; a webhook step started with less than 6 s left is skipped.
-  it("saves the connection without a webhook when the exchange leaves too little time", async () => {
+  it.each([
+    ["18.5 s leaves 6.5 s: the webhook is created", 18_500, true],
+    ["19.5 s leaves 5.5 s: the connection is saved without a webhook", 19_500, false],
+  ])("after an exchange of %s", async (_case, exchangeMs, isWebhookCreated) => {
     const accountId = `acct-${randomUUID()}`;
     const attempt = await start();
     vi.useFakeTimers({ toFake: ["performance"] });
     nock(broker)
       .post("/integrations/token")
       .reply(200, () => {
-        vi.advanceTimersByTime(19_500);
+        vi.advanceTimersByTime(exchangeMs);
         return { live: offerKey(liveKey, accountId) };
       });
     const webhook = mockWebhookSetup(attempt.holdedKey);
@@ -271,9 +274,13 @@ describe("new connection", () => {
     const response = await callback(attempt.state, attempt.cookie);
 
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain('Press &quot;Recreate webhook&quot; on the connection page.');
-    expect(webhook.isDone()).toBe(false);
-    expect(await connections.getByAccount(accountId)).toMatchObject({ health: { webhook: "missing" } });
+    expect(webhook.isDone()).toBe(isWebhookCreated);
+    expect((await response.text()).includes("Press &quot;Recreate webhook&quot; on the connection page.")).toBe(
+      !isWebhookCreated,
+    );
+    expect(await connections.getByAccount(accountId)).toMatchObject({
+      health: { webhook: isWebhookCreated ? "ok" : "missing" },
+    });
     expect(response.headers.getSetCookie()[1]).toMatch(/^__Host-holded-session=/);
   });
 });

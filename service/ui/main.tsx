@@ -118,7 +118,7 @@ function SignedOut({ notice, onSignedIn }: { notice?: string; onSignedIn: (messa
   const [isBusy, setIsBusy] = useState(false);
   const [signInWith, setSignInWith] = useState<"holdedKey" | "moneiKey">("holdedKey");
   const [mode, setMode] = useState<"live" | "test">("live");
-  const [usesApiKey, setUsesApiKey] = useState(false);
+  const [isUsingApiKey, setIsUsingApiKey] = useState(false);
 
   async function run(action: () => Promise<string | undefined>) {
     setIsBusy(true);
@@ -136,7 +136,7 @@ function SignedOut({ notice, onSignedIn }: { notice?: string; onSignedIn: (messa
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const holdedKey = String(form.get("holdedKey")).trim();
-    if (!usesApiKey) {
+    if (!isUsingApiKey) {
       void run(async () => {
         await startConnect({ holdedKey, mode });
         return undefined;
@@ -192,14 +192,14 @@ function SignedOut({ notice, onSignedIn }: { notice?: string; onSignedIn: (messa
               Holded API key
               <input type="password" name="holdedKey" autoComplete="new-password" required />
             </label>
-            {usesApiKey ? (
+            {isUsingApiKey ? (
               <>
                 <label className="field">
                   MONEI API key (pk_test_ or pk_live_)
                   <input type="password" name="moneiKey" autoComplete="new-password" required />
                 </label>
                 <button type="submit">Connect with an API key</button>
-                <button type="button" className="link" onClick={() => setUsesApiKey(false)}>
+                <button type="button" className="link" onClick={() => setIsUsingApiKey(false)}>
                   Connect with MONEI instead
                 </button>
               </>
@@ -216,7 +216,7 @@ function SignedOut({ notice, onSignedIn }: { notice?: string; onSignedIn: (messa
                   </label>
                 </div>
                 <button type="submit">Connect with MONEI</button>
-                <button type="button" className="link" onClick={() => setUsesApiKey(true)}>
+                <button type="button" className="link" onClick={() => setIsUsingApiKey(true)}>
                   Use a MONEI API key instead
                 </button>
               </>
