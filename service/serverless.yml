@@ -87,6 +87,8 @@ functions:
     # 20 due rows of one connection in sequence, 25 s each (connections run in parallel), then the
     # health check and one purge batch; below the 15-minute rate, so runs never overlap.
     timeout: 600
+    # An async retry could overlap the next run; the next run retries anyway.
+    maximumRetryAttempts: 0
     events:
       - schedule: rate(15 minutes)
     iamRoleStatements:

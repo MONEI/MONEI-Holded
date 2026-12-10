@@ -24,6 +24,13 @@ import {
   paymentId,
 } from "./paidInvoice.ts";
 
+if (!testEnv.DYNAMODB_ENDPOINT) throw new Error("DYNAMODB_ENDPOINT is required for integration tests");
+// This file empties and drops holded-monei-local, the make dev and e2e table. Thrown here, before
+// any hook exists: afterAll still runs when beforeAll throws.
+if (new URL(testEnv.DYNAMODB_ENDPOINT).hostname === "dynamodb-local") {
+  throw new Error("Run with DYNAMODB_ENDPOINT=http://dynamodb-test:8000 (make test), not the dev table");
+}
+
 // The entry reads process.env and uses the stage's default table name, as in AWS.
 const table = createTable(testEnv);
 const secrets = createSecrets(testEnv);
@@ -34,7 +41,6 @@ const bookings = createBookings(table);
 let entry: typeof LambdaEntry;
 
 beforeAll(async () => {
-  if (!testEnv.DYNAMODB_ENDPOINT) throw new Error("DYNAMODB_ENDPOINT is required for integration tests");
   await ensureLocalTable(table);
   vi.stubEnv("STAGE", testEnv.STAGE);
   vi.stubEnv("PUBLIC_BASE_URL", testEnv.PUBLIC_BASE_URL);
