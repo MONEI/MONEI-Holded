@@ -120,20 +120,29 @@ export function useApiServer() {
     await closed;
   });
 
-  /** Sends the exact Origin unless `origin` says otherwise (`undefined` sends none). */
+  /**
+   * Sends the exact Origin unless `origin` says otherwise (`undefined` sends none). `rawBody` is
+   * sent byte for byte (a signed webhook body); `body` is sent as JSON.
+   */
   function call(
     method: string,
     path: string,
-    options: { body?: unknown; cookie?: string; origin?: string | undefined } = { origin: publicBaseUrl },
+    options: {
+      body?: unknown;
+      rawBody?: string;
+      headers?: Record<string, string>;
+      cookie?: string;
+      origin?: string | undefined;
+    } = { origin: publicBaseUrl },
   ) {
-    const headers: Record<string, string> = { "content-type": "application/json" };
+    const headers: Record<string, string> = { "content-type": "application/json", ...options.headers };
     const sentOrigin = "origin" in options ? options.origin : publicBaseUrl;
     if (sentOrigin !== undefined) headers.origin = sentOrigin;
     if (options.cookie) headers.cookie = options.cookie;
     return fetch(`${origin}${path}`, {
       method,
       headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body: options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
     });
   }
 

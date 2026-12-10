@@ -8,19 +8,22 @@ import {
   updateConnection,
 } from "../handlers/connection.ts";
 import { type AppContext, createAppContext } from "../handlers/context.ts";
+import { receiveHoldedWebhook } from "../handlers/holdedWebhook.ts";
 import { requireSession, signIn, signOut } from "../handlers/session.ts";
 import { readTreasuries } from "../handlers/treasuries.ts";
 import { fail } from "../http/respond.ts";
 import { isSameOrigin } from "../http/writeGuard.ts";
 
 export type Router = (request: Request) => Promise<Response>;
-type Handler = (request: Request, ctx: AppContext) => Promise<Response>;
+/** `param` is the path segment a `:name` pattern segment matched; empty for a fixed path. */
+type Handler = (request: Request, ctx: AppContext, param: string) => Promise<Response>;
 type Route = { handle: Handler; isGuarded: boolean };
 
 const requireSameOrigin = (handle: Handler): Route => ({ handle, isGuarded: true });
 const allowAnyOrigin = (handle: Handler): Route => ({ handle, isGuarded: false });
 
-const routes = new Map<string, Partial<Record<string, Route>>>([
+// A `:name` segment matches one non-empty path segment; a pattern has at most one.
+const routes: [pattern: string, methods: Partial<Record<string, Route>>][] = [
   ["/api/session", { POST: requireSameOrigin(signIn), DELETE: requireSameOrigin(signOut) }],
   [
     "/api/connection",
@@ -33,7 +36,26 @@ const routes = new Map<string, Partial<Record<string, Route>>>([
   ],
   ["/api/connection/webhook", { POST: requireSameOrigin(requireSession(recreateWebhook)) }],
   ["/api/treasuries", { GET: allowAnyOrigin(requireSession(readTreasuries)) }],
-]);
+  // Authenticated by the Holded signature, not by Origin.
+  ["/api/webhooks/holded/:connectionId", { POST: allowAnyOrigin(receiveHoldedWebhook) }],
+];
+
+function matchRoute(path: string) {
+  const segments = path.split("/");
+  for (const [pattern, methods] of routes) {
+    const parts = pattern.split("/");
+    if (parts.length !== segments.length) continue;
+    let param = "";
+    const isMatch = parts.every((part, index) => {
+      const segment = segments[index] ?? "";
+      if (!part.startsWith(":")) return part === segment;
+      param = segment;
+      return segment !== "";
+    });
+    if (isMatch) return { methods, param };
+  }
+  return undefined;
+}
 
 export function createRouter({ env, table }: { env: Env; table: AppTable }): Router {
   const ctx = createAppContext(env, table);
@@ -41,12 +63,12 @@ export function createRouter({ env, table }: { env: Env; table: AppTable }): Rou
 
   return async (request) => {
     const path = new URL(request.url).pathname;
-    const methods = path.startsWith(`${basePath}/`) ? routes.get(path.slice(basePath.length)) : undefined;
-    if (!methods) return new Response("Not found", { status: 404 });
-    const route = methods[request.method];
+    const match = path.startsWith(`${basePath}/`) ? matchRoute(path.slice(basePath.length)) : undefined;
+    if (!match) return new Response("Not found", { status: 404 });
+    const route = match.methods[request.method];
     if (!route) return fail(405, "Method not allowed.");
     // Checked before the body and the session are read.
     if (route.isGuarded && !isSameOrigin(request, env.PUBLIC_BASE_URL)) return fail(403, "Forbidden.");
-    return route.handle(request, ctx);
+    return route.handle(request, ctx, match.param);
   };
 }

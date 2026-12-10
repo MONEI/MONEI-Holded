@@ -1,5 +1,6 @@
 import {
   $get,
+  $remove,
   $set,
   boolean,
   Entity,
@@ -57,7 +58,7 @@ export function createInvoices(table: AppTable) {
   async function updateExisting(
     connectionId: string,
     invoiceId: string,
-    fields: { language?: string; paymentId?: string; holded?: HoldedRead },
+    fields: { language?: string; paymentId?: string; holded?: HoldedRead | "drop" },
   ) {
     try {
       await entity
@@ -65,7 +66,7 @@ export function createInvoices(table: AppTable) {
         .item({
           ...getInvoiceKey(connectionId, invoiceId),
           ...fields,
-          holded: fields.holded && $set(fields.holded),
+          holded: fields.holded === "drop" ? $remove() : fields.holded && $set(fields.holded),
         })
         .options({ condition: existingInvoice })
         .send();
@@ -105,6 +106,10 @@ export function createInvoices(table: AppTable) {
       { language, ...holded }: HoldedRead & { language?: string },
     ) {
       return updateExisting(connectionId, invoiceId, { holded, language });
+    },
+    /** A Holded change event makes the cached read stale; the next pay POST reads Holded again. */
+    async dropHoldedRead(connectionId: string, invoiceId: string) {
+      return updateExisting(connectionId, invoiceId, { holded: "drop" });
     },
     async setCurrentPayment(connectionId: string, invoiceId: string, paymentId: string) {
       return updateExisting(connectionId, invoiceId, { paymentId });

@@ -1,6 +1,7 @@
 import { createSecrets } from "../crypto/secrets.ts";
 import { createConnections } from "../db/connections.ts";
 import { createInvoices } from "../db/invoices.ts";
+import { createLocks } from "../db/locks.ts";
 import type { AppTable } from "../db/table.ts";
 import { Deadline } from "../deadline.ts";
 import type { Env } from "../env.ts";
@@ -16,6 +17,7 @@ export function createAppContext(env: Env, table: AppTable) {
     secrets,
     connections: createConnections(table),
     invoices: createInvoices(table),
+    locks: createLocks(table),
     sessions: createSessions(secrets),
     openHolded: (apiKey: string, deadline: Deadline) =>
       createHoldedClient({ apiKey, baseUrl: env.HOLDED_API_URL, userAgent, deadline }),

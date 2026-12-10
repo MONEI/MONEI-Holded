@@ -1,0 +1,260 @@
+import { createHmac, randomUUID } from "node:crypto";
+import nock from "nock";
+import { describe, expect, it } from "vitest";
+import { createLocks } from "../../src/db/locks.ts";
+import { holded, moneiApi, readFixture, useApiServer } from "./apiServer.ts";
+
+const { table, call, seedConnection, connections, invoices } = useApiServer();
+const locks = createLocks(table);
+
+type WebhookFixture = { headers: Record<string, string>; body: string; secret?: string };
+const readWebhook = (name: string) => readFixture(`webhooks/${name}`) as unknown as WebhookFixture;
+
+// Every webhook fixture is signed with the secret of the deleted spike webhook.
+const secret = readWebhook("signature.json").secret ?? "";
+const holdedKey = "holded-webhook-key";
+const moneiKey = "pk_test_webhook_key";
+const invoiceId = "6b1ae08e8f2124474a0fda3b";
+const paymentId = "a1b2c3d4e5f60718293a4b5c";
+
+async function seedWebhookConnection() {
+  const { connectionId } = await seedConnection({ holdedKey, moneiKey, webhook: { id: "6b1ae04e19f5b836f2041ec1", secret } });
+  return connectionId;
+}
+
+function send(connectionId: string, { headers, body }: WebhookFixture) {
+  return call("POST", `/api/webhooks/holded/${connectionId}`, { rawBody: body, headers, origin: undefined });
+}
+
+function sign(event: string, body: string): WebhookFixture {
+  return {
+    headers: {
+      "x-holded-webhook-event": event,
+      "x-holded-webhook-signature": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
+    },
+    body,
+  };
+}
+
+/** An approved invoice row whose current payment is `paymentId`. */
+async function seedInvoiceWithPayment(connectionId: string, id = invoiceId) {
+  await invoices.upsertFromWebhook(connectionId, id, "SPK-2026-001");
+  await invoices.setCurrentPayment(connectionId, id, paymentId);
+}
+
+function mockPayment(status: string, amount: number) {
+  return nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(200, { id: paymentId, status, amount, currency: "EUR" });
+}
+
+function mockCancel(status = 200) {
+  return nock(moneiApi)
+    .post(`/v1/payments/${paymentId}/cancel`)
+    .reply(status, status === 200 ? { id: paymentId, status: "CANCELED" } : { message: "The payment cannot be canceled" });
+}
+
+function mockInvoice(fixture: string, override: Record<string, unknown> = {}, id = invoiceId) {
+  const { status, body } = readFixture(fixture);
+  return holded(holdedKey).get(`/api/v2/invoices/${id}`).reply(status, { ...body, ...override });
+}
+
+// No scope is mocked unless a test expects the call: an unexpected Holded or MONEI call fails
+// to connect and the route answers 503, not 200.
+
+describe("approve", () => {
+  it("creates the invoice row from invoice.approve with no language and no Holded call", async () => {
+    const connectionId = await seedWebhookConnection();
+
+    const response = await send(connectionId, readWebhook("invoice-approve.json"));
+
+    expect(response.status).toBe(200);
+    const row = await invoices.get(connectionId, invoiceId);
+    expect(row?.documentNumber).toBe("SPK-2026-001");
+    // The body's language is the account default (null here, "es" for an "en" invoice in an update).
+    expect(row?.language).toBeUndefined();
+  });
+
+  it("writes nothing for invoice.update that arrives before invoice.approve", async () => {
+    const connectionId = await seedWebhookConnection();
+
+    const response = await send(connectionId, readWebhook("invoice-update-approved.json"));
+
+    expect(response.status).toBe(200);
+    expect(await invoices.get(connectionId, invoiceId)).toBeUndefined();
+  });
+
+  it("creates the invoice row from an invoice.create that is approved at creation", async () => {
+    const connectionId = await seedWebhookConnection();
+    const draft = JSON.parse(readWebhook("invoice-create-draft.json").body);
+    const body = JSON.stringify({ ...draft, isDraft: false, documentNumber: "SPK-2026-003" });
+
+    const response = await send(connectionId, sign("invoice.create", body));
+
+    expect(response.status).toBe(200);
+    expect((await invoices.get(connectionId, invoiceId))?.documentNumber).toBe("SPK-2026-003");
+  });
+
+  it("writes no row for a draft invoice.create, even one that carries a number", async () => {
+    const connectionId = await seedWebhookConnection();
+    const draft = JSON.parse(readWebhook("invoice-create-draft.json").body);
+    const body = JSON.stringify({ ...draft, documentNumber: "SPK-2026-004" });
+
+    const response = await send(connectionId, sign("invoice.create", body));
+
+    expect(response.status).toBe(200);
+    expect(await invoices.get(connectionId, invoiceId)).toBeUndefined();
+  });
+});
+
+describe("stale payment cancel", () => {
+  const update = () => readWebhook("invoice-update-approved.json");
+
+  it("cancels the PENDING payment when the pending amount changed, and refreshes the cached read", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    mockPayment("PENDING", 123456);
+    const reread = mockInvoice("invoice-partial.json");
+    const cancel = mockCancel();
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(200);
+    expect(reread.isDone()).toBe(true);
+    expect(cancel.isDone()).toBe(true);
+    expect((await invoices.get(connectionId, invoiceId))?.holded).toMatchObject({
+      pendingAmount: 100000,
+      status: "partial",
+    });
+  });
+
+  it("leaves the PENDING payment when the pending amount is the same", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    mockPayment("PENDING", 100000);
+    const reread = mockInvoice("invoice-partial.json");
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(200);
+    expect(reread.isDone()).toBe(true);
+  });
+
+  it("cancels the PENDING payment of a cancelled invoice", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    mockPayment("PENDING", 100000);
+    mockInvoice("invoice-partial.json", { status: "cancelled" });
+    const cancel = mockCancel();
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(200);
+    expect(cancel.isDone()).toBe(true);
+  });
+
+  it("cancels the PENDING payment when the re-read finds the invoice deleted", async () => {
+    const connectionId = await seedWebhookConnection();
+    const deletedId = "6b1ae1cf6b62cc41020b400d";
+    await seedInvoiceWithPayment(connectionId, deletedId);
+    mockPayment("PENDING", 100000);
+    mockInvoice("invoice-not-found.json", {}, deletedId);
+    const cancel = mockCancel();
+
+    const response = await send(connectionId, readWebhook("invoice-delete-draft.json"));
+
+    expect(response.status).toBe(200);
+    expect(cancel.isDone()).toBe(true);
+  });
+
+  it("answers 200 when MONEI refuses the cancel because the buyer is paying the old amount", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    mockPayment("PENDING", 123456);
+    mockInvoice("invoice-partial.json");
+    const cancel = mockCancel(400);
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(200);
+    expect(cancel.isDone()).toBe(true);
+  });
+
+  it("makes no Holded call for an invoice without a current payment, and drops its cached read", async () => {
+    const connectionId = await seedWebhookConnection();
+    await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");
+    await invoices.setHoldedRead(connectionId, invoiceId, {
+      pendingAmount: 123456,
+      currency: "EUR",
+      status: "pending",
+      draft: false,
+      readAt: Date.now(),
+    });
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(200);
+    // The pay POST trusts the cache for 5 minutes; a changed invoice must not be paid at the old amount.
+    expect((await invoices.get(connectionId, invoiceId))?.holded).toBeUndefined();
+  });
+
+  it("makes no Holded call when the current payment is already paid (the update our booking fires)", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    const read = mockPayment("SUCCEEDED", 123456);
+
+    const response = await send(connectionId, readWebhook("invoice-update-after-payment.json"));
+
+    expect(response.status).toBe(200);
+    expect(read.isDone()).toBe(true);
+  });
+
+  it("answers 503 while the invoice lock is held", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    const lock = await locks.take(connectionId, invoiceId);
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(503);
+    await lock?.release();
+  });
+
+  it("answers 503 when the Holded re-read gets a 503, so Holded delivers the event again", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    mockPayment("PENDING", 123456);
+    holded(holdedKey).get(`/api/v2/invoices/${invoiceId}`).reply(503, { message: "Service Unavailable" });
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(503);
+  });
+});
+
+describe("authentication", () => {
+  it("answers 401 to a bad signature and writes nothing", async () => {
+    const connectionId = await seedWebhookConnection();
+    const { headers, body } = readWebhook("invoice-approve.json");
+    const forged = { body, headers: { ...headers, "x-holded-webhook-signature": `sha256=${"0".repeat(64)}` } };
+
+    const response = await send(connectionId, forged);
+
+    expect(response.status).toBe(401);
+    expect(await invoices.get(connectionId, invoiceId)).toBeUndefined();
+  });
+
+  it("answers 404 for a disconnected connection", async () => {
+    const connectionId = await seedWebhookConnection();
+    await connections.disconnect(connectionId);
+
+    const response = await send(connectionId, readWebhook("invoice-approve.json"));
+
+    expect(response.status).toBe(404);
+    expect(await invoices.get(connectionId, invoiceId)).toBeUndefined();
+  });
+
+  it("answers 404 for an unknown connection", async () => {
+    const response = await send(randomUUID(), readWebhook("invoice-approve.json"));
+
+    expect(response.status).toBe(404);
+  });
+});

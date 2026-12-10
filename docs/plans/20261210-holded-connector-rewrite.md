@@ -391,14 +391,17 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/src/handlers/holdedWebhook.ts`
 - Modify: `service/src/entries/router.ts`
 - Create: `service/test/integration/holded-webhook.test.ts`
+- ➕ Modify: `service/src/db/invoices.ts` (`dropHoldedRead`), `service/src/handlers/context.ts` (`locks`), `service/test/integration/apiServer.ts` (`call` sends a raw signed body and extra headers), `vite.config.ts` (`testTimeout` 20 s)
 
-- [ ] `POST /api/webhooks/holded/{connectionId}`: unknown or disconnected connection → 404; bad signature → 401; the approve upsert (Invoice rows paragraph, no Holded call); the stale-payment cancel (Invoice changes paragraph). A replay is harmless
-- [ ] write integration tests:
+- [x] `POST /api/webhooks/holded/{connectionId}`: unknown or disconnected connection → 404; bad signature → 401; the approve upsert (Invoice rows paragraph, no Holded call); the stale-payment cancel (Invoice changes paragraph). A replay is harmless
+- [x] write integration tests:
   - `webhooks/invoice-approve.json` creates one invoice row with `documentNumber` `SPK-2026-001` and no `language` (the body says `null`; `invoice-update-approved.json` says `es` for an `en` invoice) and makes no Holded call; `invoice.update` before `invoice.approve` changes nothing; an approved-at-creation `invoice.create` (built from `invoice-create-draft.json` with `isDraft: false` and a `documentNumber`, re-signed in the test; Task 1 could not record one) does too; a draft `invoice.create` writes no row
   - stale cancel: a new pending amount cancels the PENDING payment; the same amount leaves it; a cancelled invoice cancels it; a re-read 404 cancels it; a cancel 400 with the payment still PENDING answers 200; an invoice without a current payment makes no Holded call
   - a held lock and a Holded 503 on the re-read both answer 503
   - a bad signature gets 401 and writes nothing; a disconnected connection gets 404
-- [ ] run tests; they must pass
+  - ➕ the draft `invoice.create` row is the real fixture re-signed with a `documentNumber` (the real draft has none, so it could not fail on a missing draft check); a SUCCEEDED current payment (the update our own booking fires) makes no Holded call; an update on a row with no current payment drops its cached Holded read
+- [x] run tests; they must pass
+- ➕ Interface (Task 11): router routes are a `[pattern, methods]` list; a `:name` segment matches one non-empty segment and reaches the handler as its third argument `param` (`(request, ctx, param)`; empty for a fixed path). `requireSession` does not pass `param` on yet: Task 12's retry route must extend it. `AppContext.locks` = `createLocks(table)`. `invoices.dropHoldedRead(connectionId, invoiceId)` removes the `holded` cache of an existing row. The route answers 200 to every event it does not need again (unknown event, unreadable signed body, invoice row absent, payment not PENDING, Holded 4xx other than 404, MONEI 401/403 (critical log), refused cancel), 401 for a bad signature or a connection without `webhookSecret`, 404 for an unknown or disconnected connection, 503 for a held lock, a Holded `retryable`/`monthLimit` re-read and any other failure under the lock.
 
 ### Task 12: Booking and MONEI callback
 
@@ -443,6 +446,8 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 - Create: `service/test/unit/decidePayAction.test.ts`, `service/test/integration/pay.test.ts`
 
 - ➕ Task 7: `createPayLinks(secrets)` returns `createPayToken` and `readPayToken`; `pickPageLanguage` returns the `PageLanguage` type.
+- ➕ (Task 11) `invoice.update` and `invoice.delete` drop the invoice row's `holded` cache (`invoices.dropHoldedRead`), and the webhook re-read refreshes it (`setHoldedRead`): without that, a POST within 5 minutes of an amount change would create a payment at the old amount. `handlers/holdedWebhook.ts` has a local `isPayableAt(invoice, amount)` (not draft, not `cancelled`/`completed`, EUR, pending = amount); move it into `pay/decide.ts` and share it so the two rules cannot drift. The pay route registers `/api/pay/:token` in the router list (Task 11 interface).
+- ⚠️ (Task 11) an `invoice.update` that lands while a pay POST is between its Holded read and `setCurrentPayment` finds no `paymentId` and cancels nothing; the new payment keeps the amount the POST read. The POST holds the invoice lock but the webhook takes it only when a `paymentId` exists. Decide in Task 13 whether the webhook takes the lock before reading the row.
 
 - [ ] `decide.ts`: `decidePayAction({invoice?, payment, booking, now})` (`invoice` from Holded or from the invoice row cache) returns the actions in the Solution Overview, in the stated order
 - [ ] `messages.ts` (texts in `es`, `ca`, `en`, `fr`, `pt`) and `pages.ts` (escaped pages: the pay page with a "Pagar" button (POST), "Nada pendiente", "Contacta con el comercio", "Pago en curso", "Enlace no válido", "Gracias", "No disponible")
