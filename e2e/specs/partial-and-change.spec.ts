@@ -34,7 +34,8 @@ test("a partial payment in Holded cancels the open payment and the callback alon
   await test.step("A 21.00 payment recorded in Holded cancels payment A", async () => {
     await recordHoldedPayment(invoice.invoiceId, "21.00");
     await expect
-      .poll(() => readMoneiStatus(paymentA), { timeout: 60_000, intervals: [2_000, 3_000] })
+      // Holded redelivered a failed webhook after 66 s in Task 1.
+      .poll(() => readMoneiStatus(paymentA), { timeout: 120_000, intervals: [2_000, 3_000] })
       .toBe("CANCELED");
   });
 
