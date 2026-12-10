@@ -1,6 +1,6 @@
 # Holded API v2 findings (spike, 2026-12-10)
 
-Holded trial account, number format comma, API v2 at `https://api.holded.com`. Two keys: "full" (Write on invoices, invoicing settings, contacts, payments, webhooks; Read on banks and usage) and "narrow" (the same, with Read on invoices). The spike used 53 Holded calls; Holded counted 48 (403s do not count). Fixtures: `service/test/fixtures/holded/` (API responses as `{status, body}`; webhook deliveries as `{headers, body}`, with `body` the raw bytes as a string).
+Holded trial account, number format comma, API v2 at `https://api.holded.com`. Two keys: "full" (Write on invoices, invoicing settings, contacts, payments, webhooks; Read on banks and usage) and "narrow" (the same, with Read on invoices). The spike used 53 Holded calls; Holded counted 48 (403s do not count). Since 2026-12-10 18:59 UTC the "full" key (`HOLDED_E2E_API_KEY`) has Full on invoices, invoicing settings, contacts, payments and webhooks, and Read on banks and usage; Task 9 captured the webhook and contact replies with it (12 calls, below). Fixtures: `service/test/fixtures/holded/` (API responses as `{status, body}`; webhook deliveries as `{headers, body}`, with `body` the raw bytes as a string).
 
 ## Keys and scopes
 
@@ -39,7 +39,7 @@ Holded trial account, number format comma, API v2 at `https://api.holded.com`. T
 | `GET /webhooks/events` | Not run: needs `developers:webhooks.read`, which neither key has. `invoice.{create,update,delete,approve}` and `payment.{create,update,delete}` were accepted at create. |
 | Create | 201 `{id, url, events, version: "v1", enabled: true, created_at, updated_at, secret, disable: null}`. The secret is `whsec_` + 64 characters (`webhook-create.json`, secret replaced). |
 | A second webhook for an event that is taken | 409, plain JSON `{"message": "Account \"<holdedAccountId>\" already has a webhook subscribed to event \"invoice.create\""}` (`webhook-conflict.json`). The message names one event, so the rule is probably one webhook per **event** per Holded account; a second webhook for other events only was not tried. The narrow key got this 409 for the full key's webhook. |
-| Do keys share webhooks? | Yes for writes: a webhook created with the full key was deleted with the narrow key (proven: the full key could then create a webhook for the same event, 201). List and `GET /webhooks/{id}` visibility per key: not run (no read scope). |
+| Do keys share webhooks? | Yes for writes: a webhook created with the full key was deleted with the narrow key (proven: the full key could then create a webhook for the same event, 201). List and `GET /webhooks/{id}` visibility per key: not run (no second key with a read scope). |
 | Delete | 204, also for an id that is already deleted (delete is idempotent; a 204 proves nothing). |
 | Revoking the key that created a webhook | Not run: key revocation needs the UI, and it would break the e2e key. |
 | Headers | `x-holded-webhook-{event,date,signature,id,account-id,version}`, `content-type: application/json`, `user-agent: Go-http-client/2.0`. `x-holded-webhook-id` is the **subscription id** (the same value on every delivery), not a delivery id. `x-holded-webhook-date` is `2026-12-10T17:25:34Z` (seconds, UTC). |
@@ -76,13 +76,24 @@ Holded trial account, number format comma, API v2 at `https://api.holded.com`. T
 
 ## Left in the trial account
 
-Two approved invoices, `SPK-2026-001` (1234.56) and `SPK-2026-002` (121.00), with no payments, whose contact and series are deleted. No webhook should be left: the deletes of W1 (both keys), W3 and W4 (narrow key) and W6 were proven by a later create for the same events (201); the last deletes, of W5 and W7, answered 204 but were not proven (a delete answers 204 for a missing id too).
+Two approved invoices, `SPK-2026-001` (1234.56) and `SPK-2026-002` (121.00), with no payments, whose contact and series are deleted. No webhook should be left: the deletes of W1 (both keys), W3 and W4 (narrow key) and W6 were proven by a later create for the same events (201); the last deletes, of W5 and W7, answered 204, and Task 9 found an empty webhook list, so none is left.
+
+## Task 9 captures (2026-12-10, Full key, 12 calls)
+
+| Question | Answer |
+| --- | --- |
+| `GET /webhooks` with no webhook | `{"items": [], "cursor": null, "has_more": false}`. This proves the W5 and W7 deletes of the spike. |
+| Create to a `.test` host | 422 `{"message": "The URL is not allowed. Only publicly accessible URLs are accepted."}`. `https://example.com/...` was accepted (201). |
+| `GET /webhooks?limit=1` with one webhook | Items as in the spec: `{id, url, events, version, description, enabled, created_at, updated_at}`, with no `secret` and no `disable` (`webhooks-list.json`). A page with `has_more: true` was not seen. |
+| `GET /webhooks/{id}` | The create body again, **with the secret** and `disable: null` (`webhook-get.json`, secret replaced). A disabled webhook was not seen; its `disable {at, reason, by}` shape comes from the spec. |
+| `GET /webhooks/{id}` after a delete | 404 `application/problem+json`, `detail: "Webhook with ID <id> not found"` (`webhook-not-found.json`). |
+| `GET /contacts/{id}` | `name`, `email` (and every spec field; `defaults.language`) (`contact.json`). The contact was deleted (204). |
+| 429 headers | Not provoked. The Holded rate-limit page (https://www.holded.com/developers/rate-limiting) gives `Retry-After` (seconds), `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (Unix timestamp, seconds) and `X-RateLimit-Window` (`minute` or `month`), and the body `type: https://api.holded.com/problems/rate-limit` (`rate-limit-minute.spec.json` is that example; `rate-limit-month.spec.json` is built from it). |
 
 ## Fixtures not captured
 
-The keys have no read level on these resources, so later tasks use the spec example (marked as such) until a key with Full on invoices and webhooks and Read on contacts exists:
+No real reply exists for these, so tests use a fixture whose name ends in `.spec.json` (or build the case from the spec):
 
-- `GET /webhooks` and `GET /webhooks/{id}` (Tasks 9, 10, 14)
-- `GET /contacts/{id}` (Task 13)
-- a non-empty `GET /treasury/accounts` (Task 10)
-- a 429 (Task 9; its headers come from the spec)
+- a non-empty `GET /treasury/accounts` (Task 10): the trial has no treasury account; `treasury-accounts.spec.json` is the spec example
+- a 429 (Task 9): `rate-limit-*.spec.json`, from the Holded rate-limit page
+- a disabled webhook (Task 14): `disable` from the spec

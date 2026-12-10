@@ -1,5 +1,6 @@
 import { ApiException } from "@monei-js/node-sdk";
 import { z } from "zod";
+import { HoldedError } from "../holded/schemas.ts";
 
 const httpStatus = z.int().min(100).max(599);
 const responseStatus = z.object({ response: z.object({ status: httpStatus }) });
@@ -27,6 +28,16 @@ export function readMoneiHttpStatus(error: unknown) {
 }
 
 export function sanitizeError(error: unknown) {
+  if (error instanceof HoldedError) {
+    return {
+      name: error.name,
+      status: error.status,
+      kind: error.kind,
+      retryAt: error.retryAt,
+      scope: error.scope,
+      event: error.event,
+    };
+  }
   if (error instanceof MoneiAuthError) {
     return { name: error.name, statusCode: error.statusCode, requestId: error.requestId };
   }

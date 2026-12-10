@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "id": "507f1f77bcf86cd799439011",
+        "name": "Main bank account",
+        "type": "bank",
+        "currency": "EUR",
+        "balance": "15230.50",
+        "iban": "ES9121000418450200051332",
+        "bic": "CAIXESBBXXX",
+        "account_number": null,
+        "creditor_id": null,
+        "issuer_id": null,
+        "archived": false,
+        "synced_at": null,
+        "transactions_pending_to_reconcile": 148
+      }
+    ],
+    "cursor": null,
+    "has_more": false
+  }
+}

@@ -343,17 +343,20 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
 **Files:**
 - Create: `service/src/holded/{client,schemas}.ts`
 - Create: `service/test/integration/holdedClient.test.ts`
+- ➕ Create: `service/test/fixtures/holded/{webhooks-list,webhook-get,webhook-not-found,contact}.json`, `service/test/fixtures/holded/{treasury-accounts,rate-limit-month,rate-limit-minute}.spec.json`
+- ➕ Modify: `service/src/deadline.ts`, `service/src/monei/errors.ts`, `service/test/unit/errors.test.ts`, `docs/holded-api-findings.md`
 
-- [ ] `createHoldedClient({apiKey, baseUrl, userAgent})` with `getInvoice` (with `payments_detail`), `getContact`, `createInvoicePayment` (ignore its `{status}` body), `listWebhooks` (all pages), `getWebhook`, `createWebhook`, `enableWebhook`, `deleteWebhook`, `listTreasuries`. Every request sends Bearer auth, `X-Number-Format: dot`, `X-Decimals: 2`, the User-Agent and a 12 s timeout capped by the request deadline
-- [ ] ➕ `deadline.ts` (copied from saleor in Task 5) caps every call at 8 s: give `createSignal` a per-call cap, so Holded calls get 12 s and MONEI calls keep 8 s
-- [ ] `schemas.ts`: zod schemas for the fields we read, built from the Task 1 fixtures. `HoldedError {status, kind, retryAt?}`: `monthLimit` (429 `month`; `retryAt` from `X-RateLimit-Reset`), `retryable` (every other 429, 5xx, timeout), `unauthorized` (401), `refused` (every other 4xx). A 403 keeps the scope from `detail` (`Insufficient permissions: <scope> required.`, Task 1). ⚠️ No real reply exists for `GET /webhooks`, `GET /webhooks/{id}`, `GET /contacts/{id}`, a non-empty treasury list or a 429 (Task 1 keys had no read level there): use the spec example, saved as a fixture whose name ends in `.spec.json`, and replace it when a key with Full exists
-- [ ] write `nock` integration tests:
+- [x] `createHoldedClient({apiKey, baseUrl, userAgent})` with `getInvoice` (with `payments_detail`), `getContact`, `createInvoicePayment` (ignore its `{status}` body), `listWebhooks` (all pages), `getWebhook`, `createWebhook`, `enableWebhook`, `deleteWebhook`, `listTreasuries`. Every request sends Bearer auth, `X-Number-Format: dot`, `X-Decimals: 2`, the User-Agent and a 12 s timeout capped by the request deadline
+- [x] ➕ `deadline.ts` (copied from saleor in Task 5) caps every call at 8 s: give `createSignal` a per-call cap, so Holded calls get 12 s and MONEI calls keep 8 s
+- [x] `schemas.ts`: zod schemas for the fields we read, built from the Task 1 fixtures. `HoldedError {status, kind, retryAt?}`: `monthLimit` (429 `month`; `retryAt` from `X-RateLimit-Reset`), `retryable` (every other 429, 5xx, timeout), `unauthorized` (401), `refused` (every other 4xx). A 403 keeps the scope from `detail` (`Insufficient permissions: <scope> required.`, Task 1). ⚠️ No real reply exists for `GET /webhooks`, `GET /webhooks/{id}`, `GET /contacts/{id}`, a non-empty treasury list or a 429 (Task 1 keys had no read level there): use the spec example, saved as a fixture whose name ends in `.spec.json`, and replace it when a key with Full exists. ➕ Done with the Full e2e key (12 calls): `webhooks-list.json`, `webhook-get.json`, `webhook-not-found.json`, `contact.json` are real; only `treasury-accounts.spec.json` (the trial has no treasury) and `rate-limit-{month,minute}.spec.json` (from https://www.holded.com/developers/rate-limiting) stay spec examples
+- [x] write `nock` integration tests:
   - `getInvoice` sends the number headers and the User-Agent, and parses `invoice-partial.json` to minor units, `language` and `payments_detail`
   - kinds: 429 `month` → `monthLimit` with `retryAt` from the reset; 429 `minute` → `retryable`; a delayed reply → `retryable`; 401 → `unauthorized`; 422 → `refused`
   - `listWebhooks` follows `cursor` until `has_more` is false
   - `createInvoicePayment` sends `amount: "121.00"`, `currency: "EUR"` and the description; with no treasury it leaves `treasury_id` out
-- [ ] run tests; they must pass
-- ➕ (Task 8) `log.ts` logs every error through `monei/errors.ts` `sanitizeError`, which knows only MONEI errors: add a `HoldedError` branch (`status`, `kind`, `retryAt`; never the body or headers), else a Holded failure logs as `{"name":"Error"}`
+- [x] run tests; they must pass
+- [x] ➕ (Task 8) `log.ts` logs every error through `monei/errors.ts` `sanitizeError`, which knows only MONEI errors: add a `HoldedError` branch (`status`, `kind`, `retryAt`; never the body or headers), else a Holded failure logs as `{"name":"Error"}`
+- ➕ Interface (Task 9): `createHoldedClient({apiKey, baseUrl, userAgent, deadline?})` (one client per request; `baseUrl` = `env.HOLDED_API_URL`, `userAgent` = `buildMoneiUserAgent()`) → `getInvoice(id)` → `{id, documentNumber?, contactId?, currency, language?, status (text), draft, pendingAmount (cents), payments: [{id, amount (cents)}]}` (`payments` = `payments_detail`); `getContact(id)` → `{name?, email?}`; `createInvoicePayment(invoiceId, {amount (cents), date, description, treasuryId?})` (currency `EUR`); `listWebhooks()` (all pages) and `getWebhook(id)` → `{id, url, events, enabled, disabledAt? (ms), disabledReason?}`; `createWebhook(url)` → `{id, secret}` (subscribes the four invoice events); `enableWebhook(id)`; `deleteWebhook(id)`; `listTreasuries()` → `[{id, name}]`. Every failure is `HoldedError {status?, kind, retryAt? (ms), scope? (403), event? (409)}` from `holded/schemas.ts`; a 404 is `kind: "refused", status: 404`. A 2xx that fails the schema or `parseHoldedAmount`, and a list whose cursor does not move, throw as is (not `HoldedError`): callers treat them as failures, not as a Holded answer. `deadline.createSignal(maxCallMs)` takes a per-call cap (Holded 12 s, MONEI default 8 s).
 
 ### Task 10: Manual connect, session and connection API
 
@@ -377,6 +380,7 @@ Tasks 7, 9, 10, 11, 12, 13, 17 and 18 use this task's fixtures and findings.
   - recreate: on a connection with `health.webhook: missing`, `POST /api/connection/webhook` deletes a webhook with our URL and a wrong `id`, creates one to the same `connectionId`, stores the new id, sets `webhook: ok`, and the earlier pay token still resolves
   - disconnect: makes no MONEI call; sets `disconnectedAt` and frees the account (a new connect succeeds); a webhook DELETE 503 still disconnects
 - [ ] run tests; they must pass
+- ➕ (Task 9) the 409 event comes from `HoldedError.event` (the client drops the body); a 403 scope from `HoldedError.scope`. Holded refuses a webhook URL that is not public (422, also a `.test` host), so tests nock it and e2e needs the tunnel
 - ➕ (Task 8) the manual connect, `POST /api/session {moneiKey}` and `PUT /api/connection {moneiKey}` share one function: `readMoneiKeyMode` (refuse `undefined`), then `createMoneiClient(key).getAllowed()`, then check that `livemode` matches the prefix mode (saleor `manualCredential.ts`)
 
 ### Task 11: Holded webhook route
