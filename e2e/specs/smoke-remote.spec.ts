@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { readSeed } from "../scripts/seed.ts";
-import { connectWithApiKeys, disconnect, findPayUrl } from "./support/config-ui.ts";
+import { connectWithApiKeys, disconnect, findPayUrl, waitForBooked } from "./support/config-ui.ts";
 import { createApprovedInvoice, readInvoice } from "./support/holded.ts";
 import { payOnHostedPage, successfulCard } from "./support/hosted.ts";
 
 test.use({ trace: "off", video: "off", screenshot: "off", actionTimeout: 20_000, locale: "en-US" });
 
-test("the deployed app links an approved invoice and records its card payment in Holded", async ({ page }) => {
+test("the deployed app links an approved invoice and records its card payment in Holded", async ({ context, page }) => {
   test.setTimeout(300_000);
   const { appUrl } = await readSeed();
 
@@ -30,12 +30,10 @@ test("the deployed app links an approved invoice and records its card payment in
   });
 
   await test.step("Holded records one 121.00 collection", async () => {
-    await expect
-      .poll(async () => {
-        const { status, payments } = await readInvoice(invoice.invoiceId);
-        return { status, payments };
-      }, { timeout: 120_000, intervals: [3_000, 5_000] })
-      .toEqual({ status: "completed", payments: ["121.00"] });
+    // The app's own list costs no Holded call; Holded is read once.
+    await waitForBooked(context, appUrl, invoice.invoiceId);
+    const { status, payments } = await readInvoice(invoice.invoiceId);
+    expect({ status, payments }).toEqual({ status: "completed", payments: ["121.00"] });
     console.log(`Holded recorded the card payment of ${invoice.documentNumber}.`);
   });
 

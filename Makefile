@@ -40,8 +40,9 @@ e2e-tools:
 e2e-start: install e2e-tools
 	$(RUN_E2E_TOOLS) e2e/scripts/start.ts
 
+# E2E_SPEC=<path under e2e/> runs one spec file against the started stack.
 e2e-run:
-	$(RUN_E2E)
+	$(RUN_E2E) $(if $(E2E_SPEC),node node_modules/@playwright/test/cli.js test $(E2E_SPEC))
 
 e2e: install e2e-tools
 	$(RUN_E2E_TOOLS) e2e/scripts/stop.ts

@@ -36,3 +36,16 @@ export async function readInvoice(invoiceId: string) {
     payments: data.payments_detail.map(({ amount }) => amount),
   };
 }
+
+/** Records a payment on the invoice by hand, as a merchant would in Holded. */
+export async function recordHoldedPayment(invoiceId: string, amount: string) {
+  await callHolded("POST", `/invoices/${invoiceId}/payments`, {
+    body: { amount, currency: "EUR", date: new Date().toISOString().slice(0, 10), description: "E2E manual" },
+  });
+}
+
+/** The connector's webhooks on the e2e Holded account (any run), by URL prefix. */
+export async function listWebhookUrls(appUrl: string) {
+  const { data } = await callHolded<{ items: { url: string; events: string[]; enabled: boolean }[] }>("GET", "/webhooks?limit=100");
+  return data.items.filter(({ url }) => url.startsWith(`${appUrl}/api/webhooks/holded/`));
+}
