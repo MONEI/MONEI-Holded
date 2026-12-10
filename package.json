@@ -11,7 +11,7 @@
     "dev": "pnpm build:ui && node --watch service/src/entries/node.ts",
     "build:ui": "pnpm --filter @monei/holded-service build:ui",
     "lint": "vp lint",
-    "typecheck": "tsc -p service/tsconfig.json && tsc -p service/ui/tsconfig.json",
+    "typecheck": "tsc -p service/tsconfig.json && tsc -p service/ui/tsconfig.json && tsc -p e2e/tsconfig.json",
     "test": "vitest run"
   },
   "devDependencies": {

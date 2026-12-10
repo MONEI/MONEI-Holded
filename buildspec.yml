@@ -15,7 +15,7 @@ phases:
       - pnpm install --frozen-lockfile
       - pnpm lint
       - pnpm typecheck
-      - pnpm test service/test/unit
+      - pnpm test service/test/unit e2e/test
   build:
     commands:
       - |

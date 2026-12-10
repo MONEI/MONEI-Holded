@@ -50,15 +50,51 @@ jobs:
           DYNAMODB_ENDPOINT: http://127.0.0.1:${{ job.services.dynamodb.ports['8000'] }}
         run: pnpm test
 
+  # E2E spends the shared Holded quota, so it runs only for same-repo PRs that change more than docs.
+  changes:
+    name: Changed files
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      e2e: ${{ steps.files.outputs.e2e }}
+    steps:
+      - name: Check for changes outside docs
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          files=$(gh api --paginate "repos/$REPOSITORY/pulls/$PULL_REQUEST/files" --jq '.[].filename')
+          if grep -qvE '^docs/|\.md$' <<<"$files"; then e2e=true; else e2e=false; fi
+          printf 'e2e=%s\n' "$e2e" >> "$GITHUB_OUTPUT"
+
+  e2e:
+    needs: [changes]
+    if: needs.changes.outputs.e2e == 'true'
+    uses: ./.github/workflows/e2e.yaml
+    secrets:
+      MONEI_TEST_API_KEY: ${{ secrets.MONEI_TEST_API_KEY }}
+      HOLDED_E2E_API_KEY: ${{ secrets.HOLDED_E2E_API_KEY }}
+
   ci:
     name: CI
     runs-on: ubuntu-latest
-    needs: [checks]
+    needs: [checks, e2e]
     if: ${{ always() }}
     steps:
       - name: Check required results
         env:
           CHECKS_RESULT: ${{ needs.checks.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
         run: |
-          printf 'Checks: %s\n' "$CHECKS_RESULT"
-          [[ "$CHECKS_RESULT" == success ]]
+          printf 'Checks: %s\nE2E: %s\n' "$CHECKS_RESULT" "$E2E_RESULT"
+          [[ "$CHECKS_RESULT" == success && ( "$E2E_RESULT" == success || "$E2E_RESULT" == skipped ) ]]

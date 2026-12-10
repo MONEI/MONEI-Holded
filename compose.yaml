@@ -57,5 +57,24 @@ services:
       timeout: 3s
       retries: 30
 
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.7
+    profiles: [e2e]
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://app:3000"]
+
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.59.1-noble
+    profiles: [e2e]
+    init: true
+    shm_size: 1gb
+    working_dir: /workspace/e2e
+    command: ["node", "node_modules/@playwright/test/cli.js", "test"]
+    volumes:
+      - .:/workspace
+    environment:
+      CI: ${CI:-}
+      MONEI_TEST_API_KEY: ${MONEI_TEST_API_KEY:-}
+      HOLDED_E2E_API_KEY: ${HOLDED_E2E_API_KEY:-}
+
 volumes:
   dynamodb-data:
