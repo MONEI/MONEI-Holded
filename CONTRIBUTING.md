@@ -12,7 +12,7 @@ Install Docker Engine, Docker Compose v2 or later, and Make. Run the commands fr
 | `make typecheck` | Checks the TypeScript types of the service, the UI and the e2e code. |
 | `make test` | Starts an in-memory DynamoDB Local and runs the unit and integration tests. |
 
-The session cookie has the `__Host-` prefix and the `Secure` flag, and the write routes accept only the `Origin` in `PUBLIC_BASE_URL`. Holded also sends webhooks only to public HTTPS URLs. To use the configuration page with real Holded and MONEI accounts, run `make e2e-start` and open the HTTPS tunnel origin that it writes to `PUBLIC_BASE_URL` in `e2e/.generated/app.env`. Use `docker compose --profile dev down` to stop the development stack.
+The session cookie has the `__Host-` prefix and the `Secure` flag, and the write routes accept only the `Origin` in `PUBLIC_BASE_URL`. Holded also sends webhooks only to public HTTPS URLs. To use the configuration page with real Holded and MONEI accounts, set up `e2e/.env` (see [Run the end-to-end tests](#run-the-end-to-end-tests)), run `make e2e-start`, and open the HTTPS tunnel origin that it writes to `PUBLIC_BASE_URL` in `e2e/.generated/app.env`. That stack uses the e2e Holded account: the start seeds it and deletes all its webhooks. It points Connect with MONEI at a stub broker host, so connect with the MONEI API key. Use `docker compose --profile dev down` to stop the development stack.
 
 The unit and integration tests make no Holded or MONEI calls. Integration tests intercept Holded, MONEI and the Connect broker with `nock`. The Holded replies are sanitized real responses in `service/test/fixtures/holded/`; a file that ends in `.spec.json` comes from the Holded documentation because no real reply exists. `docs/holded-api-findings.md` records what was proven against the Holded API.
 
@@ -23,7 +23,7 @@ docker compose --profile dev up -d --wait dynamodb-test
 docker compose --profile dev run --rm --no-deps -e DYNAMODB_ENDPOINT=http://dynamodb-test:8000 app pnpm exec vitest run service/test/integration/pay.test.ts
 ```
 
-Without `DYNAMODB_ENDPOINT`, the run uses `dynamodb-local`, the table of `make dev` and the e2e stack. Some tests empty their table; `lambda-entry.test.ts` refuses to load against `dynamodb-local`.
+Without `DYNAMODB_ENDPOINT`, the run uses `dynamodb-local`, the table of `make dev`. Some tests empty their table; `lambda-entry.test.ts` refuses to load against `dynamodb-local`.
 
 ## Run the end-to-end tests
 
@@ -32,7 +32,7 @@ The end-to-end tests use the MONEI test API and a real Holded account. Holded ha
 1. Use a Holded account that is only for these tests. Every run deletes all webhooks of the account. The account keeps the approved test invoices, because Holded does not delete approved invoices.
 2. Copy `e2e/.env.example` to `e2e/.env`.
 3. Set `HOLDED_E2E_API_KEY` in `e2e/.env`. Make the key in Holded under **Settings → API**, with **Full** on invoices, invoicing settings, contacts, payments and webhooks, and **Read** on banks and usage.
-4. Set `MONEI_TEST_API_KEY` in the same file. Use a `pk_test_` key of a MONEI test account with card payments enabled. Do not connect that MONEI account to another connector stage, because a MONEI account has one active connection.
+4. Set `MONEI_TEST_API_KEY` in the same file. Use a `pk_test_` key of a MONEI test account with card payments enabled. The account must have no active connection on the local test stack, or connect answers "already connected". Each spec disconnects at its end.
 5. Run `make e2e`.
 6. Run `make e2e-stop` when you finish.
 
@@ -54,7 +54,7 @@ Keep `.env` and `e2e/.env` out of commits, logs and reports. The Makefile passes
 - Set key inputs with `evaluate`, never with `fill`.
 - On a failure, Playwright writes `error-context.md` in `e2e/test-results/`, also with traces off. It shows the values of password inputs. A failure while the key form is on screen puts the keys in `e2e/test-results/` and in the HTML report.
 
-`e2e/scripts/scan-logs.ts` looks for both keys, Holded webhook secrets (`whsec_`) and the tunnel hosts in the logs, `e2e/test-results/` and the HTML report, ZIP files included. GitHub Actions runs the scan after each run and uploads the report only after a clean scan. A local `make e2e` does not run the scan. Do not share `e2e/test-results/`, `e2e/playwright-report/` or the app log from a local run.
+`e2e/scripts/scan-logs.ts` looks for both keys, Holded webhook secrets (`whsec_`) and the tunnel hosts in the logs, `e2e/test-results/` and the HTML report, ZIP files included. GitHub Actions runs the scan after each run and uploads the report only after a clean scan. A local `make e2e` does not run the scan. Do not share `e2e/test-results/`, `e2e/playwright-report/` or the app log from a local run. `make e2e-stop` leaves the first two on disk; delete them after a failed run.
 
 GitHub Actions uses the repository secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_API_KEY`. The e2e workflow runs weekly, on manual dispatch, and on pull requests from this repository that change files other than `docs/**` and `*.md`. One run executes at a time, because runs share the Holded account and its quota.
 

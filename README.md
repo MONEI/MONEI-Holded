@@ -58,7 +58,7 @@ Holded allows one webhook for each event in a Holded account. If another integra
 
 The connector encrypts the saved keys. A session lasts 12 hours. To sign in again, enter the Holded API key or a `pk_` MONEI key of the connection.
 
-In **Settings**, you can select the Holded treasury account for recorded payments, replace the Holded key (it must belong to the same Holded account), replace the MONEI key (it must belong to the same MONEI account and mode), or select **Reconnect with MONEI**.
+In **Settings**, you can select the Holded treasury account for recorded payments (you can change it later, but not clear it), replace the Holded key (it must belong to the same Holded account), replace the MONEI key (it must belong to the same MONEI account and mode), or select **Reconnect with MONEI**.
 
 ## Take payments
 
@@ -103,7 +103,7 @@ To disconnect, select **Disconnect**. The page first lists the payments that are
 - **The MONEI payment page follows the invoice language only on the standard MONEI domain.** With a custom payment page domain, the MONEI page uses its usual language rules.
 - **No refunds are sent to Holded.** Record a refund in Holded by hand.
 - **EUR only.** An invoice in another currency gets a link, but the link tells the customer to contact you.
-- **One Holded account for each MONEI account.** A MONEI account has one active connection. Your test and live accounts are separate MONEI accounts.
+- **One Holded account for each MONEI account, and one connection for each Holded account.** Your test and live accounts are separate MONEI accounts. To change from test to live, disconnect the test connection first. Links of the test connection then stop working.
 - **Invoices approved before you connect get no link.** Invoices approved while the webhook was disabled or missing also get no link.
 - **The Holded API quota is shared.** Every key and integration of the Holded account uses the same monthly quota and the same limit of 100 calls a minute. The connector uses about 5 Holded calls for each payment, at most 1 call for each 5 minutes when a customer presses **Pay** again, about 30 calls a month for the daily webhook check, 1 call for each sign-in with a Holded key, and 1 call for each load of the connector page (the treasury account list). Approving an invoice and opening a link use no calls. On a plan with 500 calls a month, the connector can record about 80 payments a month if nothing else uses the quota.
 - **One successful payment by link for each invoice.** After a MONEI payment succeeds, even if you refund it, MONEI refuses a second payment for the same invoice. If an amount is still open, the link tells the customer to contact you.
