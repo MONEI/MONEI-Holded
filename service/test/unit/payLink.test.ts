@@ -21,7 +21,7 @@ const target = {
 
 // Computed outside the module (node:crypto HKDF + HMAC). Links never expire, so a format or
 // derivation change would break every link a merchant has already sent.
-const pinnedToken =
+const pinnedToken = // ggignore: signed with the test key
   "eyJjb25uZWN0aW9uSWQiOiIwYjhmM2MxZS01YTJkLTRlNmYtOWE3Yi0xYzJkM2U0ZjVhNmIiLCJpbnZvaWNlSWQiOiI2YjFhZTA4ZThmMjEyNDQ3NGEwZmRhM2IifQ" +
   ".HTumiuj6XbMZnUnS7qRKu_ruZjp8EAvmFzWXuGWVOQc";
 
