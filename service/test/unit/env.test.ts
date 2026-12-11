@@ -20,6 +20,14 @@ describe("readEnv", () => {
     );
   });
 
+  it("refuses the serverless.yml placeholder origin, so a deploy without PUBLIC_BASE_URL cannot move webhooks to it", () => {
+    expect(() => readEnv({ ...prod, PUBLIC_BASE_URL: "https://holded.example.invalid" })).toThrow(
+      expect.objectContaining({
+        issues: [{ code: "custom", path: ["PUBLIC_BASE_URL"], message: "Set the public HTTPS origin of the app" }],
+      }),
+    );
+  });
+
   it("refuses HOLDED_API_URL outside local, so production cannot send Holded keys to another host", () => {
     expect(() => readEnv({ ...prod, HOLDED_API_URL: "https://holded.attacker.test" })).toThrow(
       expect.objectContaining({

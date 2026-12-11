@@ -34,8 +34,14 @@ const schema = z
         ctx.addIssue({ code: "custom", path: [key], message: "Only allowed with STAGE=local" });
       }
     }
-    if (URL.parse(env.PUBLIC_BASE_URL)?.protocol !== "https:") {
+    const publicUrl = URL.parse(env.PUBLIC_BASE_URL);
+    if (publicUrl?.protocol !== "https:") {
       ctx.addIssue({ code: "custom", path: ["PUBLIC_BASE_URL"], message: "HTTPS is required" });
+    }
+    // serverless.yml falls back to a `.invalid` placeholder; the daily webhook check would move
+    // every merchant's Holded webhook there, so the app refuses to start instead.
+    if (publicUrl?.hostname.endsWith(".invalid")) {
+      ctx.addIssue({ code: "custom", path: ["PUBLIC_BASE_URL"], message: "Set the public HTTPS origin of the app" });
     }
   })
   // The default is applied after the check, so an explicit production override is still refused.
