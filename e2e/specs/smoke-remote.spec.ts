@@ -1,10 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { readSeed } from "../scripts/seed.ts";
-import { connectWithApiKeys, disconnect, findPayUrl, waitForBooked } from "./support/config-ui.ts";
+import { connectWithApiKeys, disconnect, disconnectQuietly, findPayUrl, waitForBooked } from "./support/config-ui.ts";
 import { createApprovedInvoice, readInvoice } from "./support/holded.ts";
 import { payOnHostedPage, successfulCard } from "./support/hosted.ts";
 
 test.use({ trace: "off", video: "off", screenshot: "off", actionTimeout: 20_000, locale: "en-US" });
+
+// A failed run must not leave its webhook on the shared Holded account: the purge skips non-tunnel hosts.
+test.afterEach(async ({ context }) => disconnectQuietly(context, (await readSeed()).appUrl));
 
 test("the deployed app links an approved invoice and records its card payment in Holded", async ({ context, page }) => {
   test.setTimeout(300_000);
