@@ -477,7 +477,7 @@ describe("DELETE /api/connection", () => {
             new TransactionCanceledException({
               message: "Transaction cancelled",
               $metadata: {},
-              CancellationReasons: [{ Code: "TransactionConflict" }, { Code: "None" }],
+              CancellationReasons: [{ Code: "TransactionConflict" }, { Code: "None" }, { Code: "None" }],
             }),
           )
         : send(command)) as typeof client.send);

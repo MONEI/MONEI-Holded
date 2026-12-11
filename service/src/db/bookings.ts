@@ -22,7 +22,6 @@ import type { AppTable } from "./table.ts";
 export const QUIET_PERIOD_MS = 2 * 60_000;
 const bookingPrefix = "BOOK#";
 const bookingStates = ["toBook", "booked", "failed", "skipped"] as const;
-export type BookingState = (typeof bookingStates)[number];
 
 export type BookingFields = {
   invoiceId: string;
