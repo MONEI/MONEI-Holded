@@ -1,61 +1,156 @@
-# MONEI for Holded
+<p align="center">
+  <a href="https://monei.com">
+    <img src="https://assets.monei.com/images/logo.svg" alt="MONEI" width="200" />
+  </a>
+</p>
 
-Open-source connector between [Holded](https://www.holded.com) and [MONEI](https://monei.com).
-It gives every approved Holded invoice a MONEI pay link (cards, Bizum, Apple Pay, Google Pay, and any
-other method enabled in the MONEI account) and registers the collection in Holded when the customer pays.
+<h3 align="center">MONEI for Holded</h3>
 
-> Status: **v0.1, basic.** Unit and end-to-end tests run against mocked APIs. It has not yet been
-> run against a live Holded account — see [Before production](#before-production).
+<p align="center">
+  Get a MONEI pay link for each invoice that you approve in Holded, and record each payment on the invoice in Holded.
+  <br />
+  <a href="https://docs.monei.com/accounting/holded/"><strong>Documentation &rarr;</strong></a>
+  <br />
+  <br />
+  <a href="https://github.com/MONEI/MONEI-Holded/actions/workflows/ci.yaml"><img src="https://github.com/MONEI/MONEI-Holded/actions/workflows/ci.yaml/badge.svg" alt="CI" /></a>
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <a href="https://github.com/MONEI/MONEI-Holded/releases"><img src="https://img.shields.io/github/v/release/MONEI/MONEI-Holded?include_prereleases&label=version" alt="Version" /></a>
+</p>
 
-## How it works
+---
 
-```
-Holded ── invoice.approve (webhook) ──▶ connector ── stores + logs the pay link
-Customer opens  /pay/{invoiceId}?sig=…
-        connector ── GET invoice (live pending amount) ──▶ Holded
-        connector ── POST /v1/payments ──▶ MONEI ──▶ 302 to the MONEI hosted payment page
-MONEI ── payment SUCCEEDED (callback) ──▶ connector ── POST /invoices/{id}/payments ──▶ Holded
-```
+## Overview
 
-- The pay link never expires: the amount is read from Holded each time it is opened, so partial
-  payments and edits are respected, and a paid or cancelled invoice shows "nothing pending".
-- A pending MONEI payment is reused for 6 days when the amount is unchanged.
-- Both webhooks are signature-verified and idempotent; a Holded payment is registered once per MONEI payment.
-- No dependencies. Node.js 20+.
+[MONEI](https://monei.com) is a Payment Institution licensed by the Banco de Espa&ntilde;a (reg. #6911), providing API-first payment infrastructure for online and in-store commerce across Spain and Europe.
 
-## Setup
+[Holded](https://www.holded.com) is an ERP and invoicing tool. This connector gives each EUR invoice that you approve in Holded a MONEI pay link. You send the link to your customer. The customer pays on the MONEI payment page with any payment method that is active in your MONEI account. The connector then records the payment on the invoice in Holded, and Holded marks the invoice paid.
 
-1. `cp .env.example .env` and fill it in.
-2. **Holded** → Settings → Developers: create an API token (`sales:invoices.read`,
-   `sales:invoices.write`, contacts read), then a webhook to `https://<PUBLIC_URL>/webhooks/holded`
-   subscribed to `invoice.approve`. Copy its `whsec_…` secret into `HOLDED_WEBHOOK_SECRET`.
-3. **MONEI** → Settings → API Access: copy the API key into `MONEI_API_KEY`.
-4. `node --env-file=.env src/server.js`
+The connector uses the [Holded API v2](https://api.holded.com/openapi/api2.json) and the MONEI API. It identifies itself to both with the User-Agent `MONEI/Holded/<version>`.
 
-| Endpoint | Purpose |
+## Deploy
+
+MONEI hosts the connector at `https://holded.monei.com`. To host it yourself, deploy your own AWS stack (see [Self-hosting](#self-hosting)).
+
+## Connect
+
+You need:
+
+- A MONEI account. Live keys are available after MONEI approves the account. Until then, connect in test mode.
+- A Holded plan with a monthly API quota. Some Holded plans have no API quota. See [Limits](#limits) for the quota that the connector uses.
+- A Holded API key, made in Holded under **Settings → API**, with these levels. Set all other resources to **None**.
+
+| Holded resource | Level |
 | --- | --- |
-| `POST /webhooks/holded` | Holded events. Responds `{ ok, link }`. |
-| `GET /pay/{invoiceId}?sig=…` | Signed pay link for the customer. |
-| `POST /webhooks/monei` | MONEI payment callback. |
-| `GET /health` | Liveness. |
+| Invoices | Full |
+| Contacts | Read |
+| Banks | Read |
+| Webhooks | Full |
 
-## Before production
+In Holded, **Write** does not give read access, so Invoices and Webhooks need **Full**. The connector needs no level on Payments: it records a payment through the invoice.
 
-- **Deliver the link to the customer.** v0.1 stores and logs the link; it does not write it into the
-  invoice. Holded's `PUT /invoices/{id}` is a full replacement (omitted fields are reset), so writing
-  to `notes` safely needs testing on a real account, or a native "pay online" slot from Holded.
-- Confirm on a live account: webhook payload shape, contact field names (`email`), and whether
-  `invoice.approve` or `invoice.create` is the right trigger.
-- Replace `src/store.js` (JSON file) with DynamoDB, and deploy behind HTTPS (e.g. Lambda + API Gateway).
-- Multi-tenant: one deployment currently serves one Holded account and one MONEI account.
-- Refunds (MONEI refund → Holded credit note) and settlement/fee reconciliation are not covered yet.
+1. Open the connector. Under **New connection**, enter the Holded API key.
+2. Connect your MONEI account in one of these ways:
+   - Select **Live** or **Test**, then select **Connect with MONEI**. Approve access in MONEI. MONEI creates an API key for the connector. Go back to the connector from the result page.
+   - Select **Use a MONEI API key instead**. Enter a `pk_live_` or `pk_test_` key and select **Connect with an API key**. The key sets the mode. The connector refuses other key types.
+3. The connector checks the levels of the Holded key. Then it creates a webhook in your Holded account for `invoice.create`, `invoice.approve`, `invoice.update` and `invoice.delete`. From this time, each invoice that you approve gets a pay link.
 
-## Tests
+Holded allows one webhook for each event in a Holded account. If another integration already receives one of these events, Holded refuses the webhook. The connection is saved, and the page names the event. Remove the event from the other integration, then select **Recreate webhook**.
 
+The connector encrypts the saved keys. A session lasts 12 hours. To sign in again, enter the Holded API key or a `pk_` MONEI key of the connection.
+
+In **Settings**, you can select the Holded treasury account for recorded payments, replace the Holded key (it must belong to the same Holded account), replace the MONEI key (it must belong to the same MONEI account and mode), or select **Reconnect with MONEI**.
+
+## Take payments
+
+1. Approve an EUR invoice in Holded.
+2. On the connector page, find the invoice in **Invoices**. The list shows the 50 most recent approved invoices.
+3. Select **Copy link**. Paste the link into your own email or message to the customer. The connector sends no email.
+
+The link does not expire. It shows the invoice number and a **Pay** button. Opening the link makes no Holded or MONEI call. When the customer presses **Pay**, the connector reads the open amount of the invoice in Holded and opens the MONEI payment page for that amount. Payments that you record in Holded by other means reduce the open amount. If the payment fails or the customer cancels, they come back to the link and can pay again.
+
+The connector pages are in Spanish, Catalan, English, French or Portuguese. Until the customer first presses **Pay**, the page follows the browser language. After that, the connector pages and the MONEI payment page follow the language of the invoice.
+
+If the open amount changes while a MONEI payment waits for the customer, the connector cancels that payment, unless the customer is already confirming it. The next press of **Pay** opens a payment for the new amount.
+
+## How a payment is recorded in Holded
+
+MONEI sends the payment result to the connector. The connector reads the payment from MONEI and records it on the invoice in Holded:
+
+- **Amount**: the amount of the MONEI payment.
+- **Date**: the payment date in the Madrid time zone.
+- **Treasury account**: the account selected in **Settings**. If none is selected, the connector sends no treasury account.
+- **Description**: `MONEI <payment ID> · <payment method>`, or `MONEI TEST …` in test mode.
+
+If the customer comes back to the link before the result arrives, the connector records the payment then.
+
+The connector records each MONEI payment at most once. Holded accepts a payment above the open amount, so the connector checks the invoice's payments before it tries again after an unclear answer.
+
+The **Invoices** list shows the state of each payment, for example **Recorded in Holded** or **Paid, recording in Holded**. When Holded is not available, the connector tries again: after 15 minutes, then at doubling intervals up to 6 hours, 20 times in about four days. When the Holded monthly quota is used up, the payment shows **Paid, waiting for the Holded quota reset**, and the connector records it after the reset. If Holded refuses the payment, it shows in **Needs attention**. Record it by hand in Holded, or correct the cause and select **Retry**. Do not do both.
+
+A payment that MONEI refunds before the connector records it is not recorded.
+
+Once a day, the connector checks the Holded webhook. If Holded disabled it, the connector enables it again. If it is missing, the page offers **Recreate webhook**. If Holded refuses the key, the page asks for a new Holded key. Each load of the connector page also checks the MONEI key and shows a warning if MONEI refuses it.
+
+To disconnect, select **Disconnect**. The page first lists the payments that are not recorded in Holded yet. The connector deletes its webhook in Holded. It continues to record late payments of the disconnected connection for 30 days. When you connect the same MONEI account again, **Previous connection** shows those payments, with **Retry**.
+
+## Limits
+
+- **Test payments are recorded as real collections.** Holded has no test mode. In test mode, the connector records payments on the invoice in the connected Holded account, and the page shows a banner. Delete test payments in Holded afterwards. Holded does not delete an approved invoice.
+- **Holded may not show the connector's payment description.** Holded can show its own text, for example `Factura <number>`, in place of `MONEI <payment ID> · <payment method>`. In test mode, rely on the banner, not on the description.
+- **The first page of a link follows the browser language.** Holded webhooks give the account language, not the invoice language. The invoice language applies after the customer first presses **Pay**.
+- **In test mode, MONEI sends a payment result again only 3 times.** A live payment result is sent again up to 30 times. If no result arrives, the payment is recorded when the customer opens the link and presses **Pay** again.
+- **The connector sends no email.** Send the link yourself.
+- **The MONEI payment page follows the invoice language only on the standard MONEI domain.** With a custom payment page domain, the MONEI page uses its usual language rules.
+- **No refunds are sent to Holded.** Record a refund in Holded by hand.
+- **EUR only.** An invoice in another currency gets a link, but the link tells the customer to contact you.
+- **One Holded account for each MONEI account.** A MONEI account has one active connection. Your test and live accounts are separate MONEI accounts.
+- **Invoices approved before you connect get no link.** Invoices approved while the webhook was disabled or missing also get no link.
+- **The Holded API quota is shared.** Every key and integration of the Holded account uses the same monthly quota and the same limit of 100 calls a minute. The connector uses about 5 Holded calls for each payment, at most 1 call for each 5 minutes when a customer presses **Pay** again, about 30 calls a month for the daily webhook check, 1 call for each sign-in with a Holded key, and 1 call for each load of the connector page (the treasury account list). Approving an invoice and opening a link use no calls. On a plan with 500 calls a month, the connector can record about 80 payments a month if nothing else uses the quota.
+- **One successful payment by link for each invoice.** After a MONEI payment succeeds, even if you refund it, MONEI refuses a second payment for the same invoice. If an amount is still open, the link tells the customer to contact you.
+- **Links stop working after a disconnect.** Reconnect with MONEI keeps the connection, so links that you already sent continue to work. A disconnect makes them invalid, and a new connection gives new links.
+- **Revoke old MONEI keys yourself.** Each Connect with MONEI and each Reconnect creates a new MONEI API key named "Holded". The connector cannot revoke MONEI keys. After a Reconnect, a disconnect, or a refused Connect, revoke the old key in MONEI Dashboard under **Settings → API Access**. A MONEI account can have 20 active scoped API keys. At that limit, Connect with MONEI fails for every connected plugin of the account.
+- **Keys of a disconnected connection are kept for up to 90 days.** The connector deletes a disconnected connection, its keys and its data after 30 days when every payment is recorded, and after 90 days in any case.
+
+## Self-hosting
+
+Use Node.js 26, Corepack, and the AWS CLI. Configure AWS credentials for the deployment. Grant the deployer permission to create the CloudFormation stack `holded-monei-<stage>` and its resources. The stack uses Lambda, IAM, API Gateway, DynamoDB, S3, CloudFront, CloudWatch, EventBridge, and SNS. Grant access to upload the UI to S3 and to invalidate the CloudFront cache. The default region is `eu-west-1`.
+
+Request a public ACM certificate in `us-east-1` for the app hostname. Make sure you can edit the DNS records for that hostname. The hostname must be public, because Holded sends webhooks only to public URLs.
+
+In the deployment region, create `/holded-monei/<stage>/encryption-key` in SSM Parameter Store. Use a random 32-byte value in unpadded base64url. Store it as a `SecureString` with the AWS-managed SSM key. The Lambda functions read this parameter at runtime. Keep the same key across deployments: it decrypts the saved keys and signs the pay links, so a new key makes every link already sent invalid.
+
+For CodeBuild, set `STAGE` to `dev` or `prod` and grant the build role access to these SSM `String` parameters under `/holded-monei/<stage>/`. CodeBuild requires `alarm-topic-arn`.
+
+| Parameter suffix | Deployment variable | Value |
+| --- | --- | --- |
+| `domain` | `APP_DOMAIN` | App hostname covered by the ACM certificate |
+| `certificate-arn` | `APP_CERTIFICATE_ARN` | ACM certificate ARN from `us-east-1` |
+| `public-base-url` | `PUBLIC_BASE_URL` | HTTPS origin of the app, such as `https://pay.example.com` |
+| `alarm-topic-arn` | `ALARM_TOPIC_ARN` | Existing SNS topic for CloudWatch alarms |
+| `connect-url` | `MONEI_CONNECT_URL` | Connect broker origin for the dev stage |
+
+For a manual deployment, export `APP_DOMAIN`, `APP_CERTIFICATE_ARN`, and `PUBLIC_BASE_URL`. Set `AWS_DEFAULT_REGION` to the deployment region.
+
+The production stage uses the public Connect broker by default. Set `MONEI_CONNECT_URL` to use a different broker. For a manual deployment, `ALARM_TOPIC_ARN` is optional. Set it if you have an SNS topic that permits CloudWatch to publish. Otherwise, subscribe to the topic in the stack's `CriticalAlarmTopicArn` output. The alarm fires on log lines with `level: critical`, for example a payment that Holded refuses.
+
+```sh
+corepack enable pnpm
+pnpm install --frozen-lockfile
+pnpm --dir service exec osls deploy --stage prod
+pnpm build:ui
 ```
-npm test
-```
+
+1. Upload `service/ui/dist` to the stack's `UiBucketName`. Upload `index.html` last with `Cache-Control: no-cache`.
+2. Invalidate `/` and `/index.html` on `UiDistributionId`.
+3. Point the app hostname to `UiDistributionDomain`.
+4. Open `<PUBLIC_BASE_URL>/` and connect.
+
+Connect requires a broker that supports the Holded client. The broker must accept your app's HTTPS callback URL at `/api/connect/callback`. Use a MONEI API key if the broker refuses your hostname.
+
+## Development
+
+See the Docker commands and test setup in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT
+[MIT](LICENSE)
