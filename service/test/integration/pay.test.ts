@@ -315,7 +315,7 @@ describe("POST", () => {
   });
 
   // The link is shared: another press must not enter a card or Bizum challenge that someone is
-  // answering; MONEI expires it within 15 minutes. Other methods keep it up to 7 days.
+  // answering; MONEI expires it about 15 minutes later. Other methods keep it up to 7 days.
   it.each([
     ["shows payment in progress for a card payment", "card", 200],
     ["redirects for a PayPal payment", "paypal", 303],

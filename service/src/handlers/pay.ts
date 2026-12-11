@@ -58,8 +58,9 @@ function redirectToPayment(payment: Payment, language: PageLanguage) {
 /**
  * A card or Bizum payment in its 3-D Secure or bank step. The link is shared, so another press
  * must not enter the same challenge (it may be another person). MONEI expires such a payment
- * 15 minutes after the step starts (6 for Bizum REST), then the link creates a new payment.
- * Other methods keep a challenge until the payment's 7-day expiry, so they still redirect.
+ * through a DynamoDB TTL set to 15 minutes after the step starts (best effort, so sometimes
+ * later), then the link creates a new payment. Other methods keep a challenge until the
+ * payment's 7-day expiry, so they still redirect.
  */
 function isInChallenge(payment: Payment) {
   const method = payment.paymentMethod?.method;
