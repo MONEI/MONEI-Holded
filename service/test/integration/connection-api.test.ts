@@ -479,6 +479,33 @@ describe("POST /api/connection/webhook", () => {
     expect(await connections.get(connectionId)).toMatchObject({ webhookId, health: { webhook: "ok" } });
   });
 
+  // The webhook looked stale in the list, but its setup stored it before this request took the
+  // connection's lock: deleting it would leave the stored webhook gone.
+  it("keeps a listed webhook that its connection stored before the delete took the lock", async () => {
+    const { connectionId } = await seedConnection();
+    const webhookId = "6b1b000000000000000000cb";
+    const strayId = "6b1b000000000000000000cc";
+    mockAllowed(`acct-${randomUUID()}`);
+    const scope = holded(holdedKey);
+    mockProbes(scope);
+    mockWebhookList(scope, [
+      { id: strayId, url: buildOurUrl(randomUUID()) },
+      { id: webhookId, url: buildOurUrl(connectionId) },
+    ]);
+    scope.delete(`/api/v2/webhooks/${strayId}`).reply(async () => {
+      await connections.update(connectionId, { webhook: { id: webhookId, secret: await secrets.encrypt("whsec_m") } });
+      return [204];
+    });
+    const remove = nock(holdedApi).delete(`/api/v2/webhooks/${webhookId}`).reply(204);
+
+    const response = await call("POST", "/api/connection", { body: { holdedKey, moneiKey } });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: anotherConnection });
+    expect(remove.isDone()).toBe(false);
+    expect((await connections.get(connectionId))?.webhookId).toBe(webhookId);
+  });
+
   // A second press would otherwise get Holded's 409 for our own webhook.
   it("creates nothing when the connection's own webhook is there", async () => {
     const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000c3", secret: "whsec_k" } });

@@ -99,6 +99,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
         run: |
+          set -euo pipefail
           printf 'Checks: %s\nChanged files: %s\nE2E: %s\n' "$CHECKS_RESULT" "$CHANGES_RESULT" "$E2E_RESULT"
           [[ "$CHECKS_RESULT" == success ]]
           [[ "$CHANGES_RESULT" == success || "$CHANGES_RESULT" == skipped ]]

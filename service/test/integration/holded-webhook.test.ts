@@ -180,6 +180,20 @@ describe("stale payment cancel", () => {
     expect(cancel.isDone()).toBe(true);
   });
 
+  // A 429 says nothing about the payment: answering 200 would leave the old amount payable with no redelivery.
+  it("answers 503 when MONEI rate-limits the cancel, so Holded delivers the event again", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    mockPayment("PENDING", 123456);
+    mockInvoice("invoice-partial.json");
+    const cancel = mockCancel(429);
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(503);
+    expect(cancel.isDone()).toBe(true);
+  });
+
   it("makes no Holded call for an invoice without a current payment, and drops its cached read", async () => {
     const connectionId = await seedWebhookConnection();
     await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");

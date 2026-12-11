@@ -64,15 +64,11 @@ it("returns a cancel 400 as refused, so the caller can read the payment again", 
   await expect(createMoneiClient(key, new Deadline(15_000)).cancelPayment(paymentId)).resolves.toEqual({ refused: 400 });
 });
 
-// A 5xx or a 429 says nothing about the payment; reading it as refused would leave a stale
-// payment open, and the Holded webhook would answer 200 with no redelivery.
-it.each([
-  [500, "Internal server error"],
-  [429, "Too Many Requests"],
-])("throws on a cancel %i instead of reporting it refused", async (status, message) => {
-  nock(api).post(`/v1/payments/${paymentId}/cancel`).reply(status, { message });
+// A 5xx says nothing about the payment; reading it as refused would leave a stale payment open.
+it("throws on a cancel 500 instead of reporting it refused", async () => {
+  nock(api).post(`/v1/payments/${paymentId}/cancel`).reply(500, { message: "Internal server error" });
 
-  await expect(createMoneiClient(key, new Deadline(15_000)).cancelPayment(paymentId)).rejects.toMatchObject({ statusCode: status });
+  await expect(createMoneiClient(key, new Deadline(15_000)).cancelPayment(paymentId)).rejects.toMatchObject({ statusCode: 500 });
 });
 
 it("returns a successful cancel as canceled", async () => {

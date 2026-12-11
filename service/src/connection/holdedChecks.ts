@@ -55,7 +55,7 @@ export async function listOurWebhooks(holded: HoldedClient, { env, connections }
   return ours;
 }
 
-async function deleteWebhookIfAbsent(holded: HoldedClient, webhookId: string) {
+async function deleteWebhookIfPresent(holded: HoldedClient, webhookId: string) {
   await holded.deleteWebhook(webhookId).catch((error: unknown) => {
     if (!isHoldedNotFound(error)) throw error;
   });
@@ -81,7 +81,7 @@ export async function clearStaleWebhooks(
   let hasOwnWebhook = ours.some((webhook) => webhook.isActive);
   for (const webhook of ours.filter(({ isActive }) => !isActive)) {
     if (isOwnLockHeld && webhook.connectionId === connectionId) {
-      await deleteWebhookIfAbsent(holded, webhook.webhookId);
+      await deleteWebhookIfPresent(holded, webhook.webhookId);
       continue;
     }
     const outcome = await deps.locks.runWithWebhookLock(webhook.connectionId, async () => {
@@ -89,7 +89,7 @@ export async function clearStaleWebhooks(
       if (current && current.disconnectedAt === undefined && current.webhookId === webhook.webhookId) {
         return "stored" as const;
       }
-      await deleteWebhookIfAbsent(holded, webhook.webhookId);
+      await deleteWebhookIfPresent(holded, webhook.webhookId);
       return "deleted" as const;
     });
     if (outcome === "held") {
