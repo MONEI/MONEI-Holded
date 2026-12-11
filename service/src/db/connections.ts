@@ -209,8 +209,9 @@ export function createConnections(table: AppTable) {
     },
     /**
      * A new Holded key marks the key healthy; a new webhook marks the webhook healthy.
-     * Unchanged when the connection is missing or disconnected, or when `storedHoldedKey` is set
-     * and the stored Holded key ciphertext is no longer it.
+     * Unchanged when the connection is missing or disconnected, when `storedHoldedKey` is set
+     * and the stored Holded key ciphertext is no longer it, or when `storedWebhookId` is set and
+     * the stored webhook id is no longer it (`null`: no webhook is stored).
      */
     async update(
       connectionId: string,
@@ -220,9 +221,15 @@ export function createConnections(table: AppTable) {
         treasuryId?: string;
         webhook?: { id: string; secret: string };
       },
-      { storedHoldedKey }: { storedHoldedKey?: string } = {},
+      { storedHoldedKey, storedWebhookId }: { storedHoldedKey?: string; storedWebhookId?: string | null } = {},
     ) {
       const { webhook, ...keys } = fields;
+      const storedWebhookCondition =
+        storedWebhookId === null
+          ? [{ attr: "webhookId" as const, exists: false }]
+          : storedWebhookId === undefined
+            ? []
+            : [{ attr: "webhookId" as const, eq: storedWebhookId }];
       return writeUnlessConflict(() =>
         entity
           .build(UpdateItemCommand)
@@ -238,9 +245,13 @@ export function createConnections(table: AppTable) {
             }),
           })
           .options({
-            condition: storedHoldedKey
-              ? { and: [...activeConnection.and, { attr: "holdedKey", eq: storedHoldedKey }] }
-              : activeConnection,
+            condition: {
+              and: [
+                ...activeConnection.and,
+                ...(storedHoldedKey ? [{ attr: "holdedKey" as const, eq: storedHoldedKey }] : []),
+                ...storedWebhookCondition,
+              ],
+            },
           })
           .send(),
       );

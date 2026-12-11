@@ -3,7 +3,7 @@ import nock from "nock";
 import { describe, expect, it, vi } from "vitest";
 import { createLocks } from "../../src/db/locks.ts";
 import { createPayLinks } from "../../src/payLink.ts";
-import { holded, moneiApi, readFixture, useApiServer } from "./apiServer.ts";
+import { holded, mockAllowed, moneiApi, readFixture, useApiServer } from "./apiServer.ts";
 
 const { table, call, seedConnection, connections, invoices, secrets } = useApiServer();
 const locks = createLocks(table);
@@ -316,7 +316,9 @@ describe("stale payment cancel", () => {
   it("answers 200 and logs critical when MONEI refuses the key on the payment read", async () => {
     const connectionId = await seedWebhookConnection();
     await seedInvoiceWithPayment(connectionId);
-    nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(401, { status: "ERROR", statusCode: 401, message: "Unauthorized" });
+    const unauthorized = { status: "ERROR", statusCode: 401, message: "Unauthorized" };
+    nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(401, unauthorized);
+    nock(moneiApi).get("/v1/allowed-payment-methods").reply(401, unauthorized);
     const logs = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     const response = await send(connectionId, update());
@@ -327,6 +329,19 @@ describe("stale payment cancel", () => {
       .filter(({ event }) => event === "stale_payment_check_failed")
       .map(({ level }) => level);
     expect(levels).toEqual(["critical"]);
+  });
+
+  // MONEI's authorizer also answers 401 when its account read fails: a 200 would leave the old
+  // amount payable with no redelivery.
+  it("answers 503 when MONEI refuses the key once and accepts it on the check", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(401, { status: "ERROR", statusCode: 401, message: "Unauthorized" });
+    mockAllowed("acct-holded-webhook");
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(503);
   });
 
   it("answers 503 while the invoice lock is held", async () => {

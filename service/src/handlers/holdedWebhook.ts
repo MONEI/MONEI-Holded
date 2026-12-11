@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Deadline } from "../deadline.ts";
 import type { HoldedInvoice } from "../holded/schemas.ts";
 import { HoldedError, isHoldedNotFound, isHoldedTransient } from "../holded/schemas.ts";
 import { verifiesHoldedSignature } from "../holded/signature.ts";
@@ -80,9 +81,9 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
   if (!row) return respondOk();
   await ctx.invoices.dropHoldedRead(connectionId, invoiceId);
   const paymentId = row.paymentId;
+  const deadline = createRequestDeadline();
 
   try {
-    const deadline = createRequestDeadline();
     const monei = await ctx.openMoneiFor(connection, deadline);
     const payment = paymentId ? await monei.getPayment(paymentId) : undefined;
     // Checked before the lock: the update our own booking fires arrives while the booking holds it.
@@ -120,11 +121,24 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
     });
     return outcome === "held" ? respondRetryLater() : outcome.value;
   } catch (error) {
-    if (error instanceof MoneiAuthError) {
+    if (error instanceof MoneiAuthError && (error.statusCode === 403 || (await isMoneiKeyRefused(ctx, connection, deadline)))) {
       log("critical", "stale_payment_check_failed", { ...ids, paymentId }, error);
       return respondOk();
     }
-    log("error", "stale_payment_check_failed", { ...ids, paymentId }, error);
+    log(error instanceof MoneiAuthError ? "warning" : "error", "stale_payment_check_failed", { ...ids, paymentId }, error);
     return respondRetryLater();
+  }
+}
+
+/**
+ * MONEI's key authorizer also answers 401 when its account read fails, so one 401 does not prove a
+ * revoked key: only a second refusal does. A 403 is the authorizer's policy, never a failed read.
+ */
+async function isMoneiKeyRefused(ctx: AppContext, connection: Connection, deadline: Deadline) {
+  try {
+    await (await ctx.openMoneiFor(connection, deadline)).getAllowed();
+    return false;
+  } catch (error) {
+    return error instanceof MoneiAuthError;
   }
 }

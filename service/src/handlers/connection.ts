@@ -147,12 +147,23 @@ export async function updateConnection(request: Request, ctx: AppContext, connec
   }
 
   const holdedKey = input.holdedKey && (await ctx.secrets.encrypt(input.holdedKey));
-  const outcome = await ctx.connections.update(connectionId, {
-    moneiKey: input.moneiKey && (await ctx.secrets.encrypt(input.moneiKey)),
-    holdedKey,
-    treasuryId: input.treasuryId,
-  });
-  if (outcome === "unchanged") return fail(401, "Sign in again.");
+  const outcome = await ctx.connections.update(
+    connectionId,
+    {
+      moneiKey: input.moneiKey && (await ctx.secrets.encrypt(input.moneiKey)),
+      holdedKey,
+      treasuryId: input.treasuryId,
+    },
+    // A Recreate that stored a webhook since the proof read the connection used the old key's company.
+    holdedKey ? { storedWebhookId: connection.webhookId ?? null } : {},
+  );
+  if (outcome === "unchanged") {
+    const current = await ctx.connections.get(connectionId);
+    if (current && current.disconnectedAt === undefined) {
+      return fail(409, "The Holded webhook changed meanwhile. Try again.");
+    }
+    return fail(401, "Sign in again.");
+  }
   // The UI offers "Recreate webhook" now, not after the next daily check.
   if (holdedKey && isWebhookGone) await ctx.connections.setHealth(connectionId, holdedKey, { webhook: "missing" });
   return respondNoContent();

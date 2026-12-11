@@ -315,6 +315,30 @@ describe("PUT /api/connection", () => {
     expect(scope.isDone()).toBe(true);
   });
 
+  // With no webhook and no invoice, a key of another Holded company passes the proof: a Recreate
+  // that stores the old company's webhook meanwhile must not end up next to the new key.
+  it("refuses the key change when a Recreate stored a webhook after the proof read the connection", async () => {
+    const { connectionId } = await seedConnection();
+    const webhookId = "6b1b000000000000000000ce";
+    const scope = holded("holded-other-company");
+    mockProbes(scope);
+    scope.get("/api/v2/webhooks").reply(async () => {
+      await connections.update(connectionId, { webhook: { id: webhookId, secret: await secrets.encrypt("whsec_p") } });
+      return [200, { items: [], cursor: null, has_more: false }];
+    });
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { holdedKey: "holded-other-company" },
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "The Holded webhook changed meanwhile. Try again." });
+    const after = await connections.get(connectionId);
+    expect(await secrets.decrypt(after?.holdedKey ?? "")).toBe("holded-seeded-key");
+    expect(after?.webhookId).toBe(webhookId);
+  });
+
   // Bookings go to the treasury the merchant picked; a dropped field would send them to Holded's default.
   it("stores the treasury account the merchant picks and refuses an id Holded never makes", async () => {
     const { connectionId } = await seedConnection();
