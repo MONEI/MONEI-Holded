@@ -317,8 +317,17 @@ describe("PUT /api/connection", () => {
 
   // With no webhook and no invoice, a key of another Holded company passes the proof: a Recreate
   // that stores the old company's webhook meanwhile must not end up next to the new key.
-  it("refuses the key change when a Recreate stored a webhook after the proof read the connection", async () => {
-    const { connectionId } = await seedConnection();
+  it.each([
+    ["no webhook", false],
+    ["a webhook marked missing", true],
+  ])("refuses the key change when a Recreate stored a webhook after the proof read a connection with %s", async (_case, hasOldWebhook) => {
+    const { connectionId } = await seedConnection(
+      hasOldWebhook ? { webhook: { id: "6b1b000000000000000000cf", secret: "whsec_q" } } : {},
+    );
+    if (hasOldWebhook) {
+      const stored = await connections.get(connectionId);
+      await connections.setHealth(connectionId, stored?.holdedKey ?? "", { webhook: "missing" });
+    }
     const webhookId = "6b1b000000000000000000ce";
     const scope = holded("holded-other-company");
     mockProbes(scope);
