@@ -1,5 +1,7 @@
 const webhookPath = "/api/webhooks/holded/";
-const quickTunnelHostname = /^[a-z0-9-]+\.trycloudflare\.com$/i;
+/** A Cloudflare quick tunnel host, as regex source: the tunnel log reader and the purge guard must agree. */
+export const quickTunnelHostSource = String.raw`[a-z0-9-]+\.trycloudflare\.com`;
+const quickTunnelHostname = new RegExp(`^${quickTunnelHostSource}$`, "i");
 
 /**
  * A webhook an earlier local e2e run left: the connector's webhook path on a quick tunnel (each

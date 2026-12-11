@@ -283,6 +283,149 @@ function BookingRows({
   );
 }
 
+type Run = (action: () => Promise<unknown>, done?: string) => Promise<void>;
+
+function SettingsPanel({
+  connection,
+  busy,
+  run,
+  onChanged,
+}: {
+  connection: ConnectionView;
+  busy: boolean;
+  run: Run;
+  onChanged: () => Promise<void>;
+}) {
+  const [treasuries, setTreasuries] = useState<{ id: string; name: string }[]>();
+
+  useEffect(() => {
+    void request("treasuries")
+      .then(async (response) => setTreasuries(((await response.json()) as { treasuries: { id: string; name: string }[] }).treasuries))
+      .catch(() => setTreasuries([]));
+  }, []);
+
+  function update(body: Record<string, string>, done: string) {
+    void run(async () => {
+      await request("connection", { method: "PUT", body });
+      await onChanged();
+    }, done);
+  }
+
+  return (
+    <section className="panel">
+      <h2>Settings</h2>
+      <p>
+        {connection.mode === "test" ? "Test" : "Live"} · MONEI account {connection.moneiAccountId}
+      </p>
+      <label className="field">
+        Holded treasury account for recorded payments
+        <select
+          disabled={busy || !treasuries}
+          value={connection.treasuryId ?? ""}
+          onChange={(event) => {
+            if (event.currentTarget.value) update({ treasuryId: event.currentTarget.value }, "Treasury account saved.");
+          }}
+        >
+          <option value="" disabled>
+            Holded default
+          </option>
+          {treasuries?.map(({ id, name }) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <KeyForm
+        label="New Holded API key"
+        name="holdedKey"
+        submitLabel="Replace Holded key"
+        busy={busy}
+        onSubmit={async (holdedKey) => update({ holdedKey }, "Holded API key replaced.")}
+      />
+      <div className="actions">
+        <button type="button" disabled={busy} onClick={() => void run(() => startConnect({}))}>
+          Reconnect with MONEI
+        </button>
+      </div>
+      <KeyForm
+        label="New MONEI API key (same account)"
+        name="moneiKey"
+        submitLabel="Replace MONEI key"
+        busy={busy}
+        onSubmit={async (moneiKey) => update({ moneiKey }, "MONEI API key replaced.")}
+      />
+    </section>
+  );
+}
+
+function ConnectionPanel({
+  listing,
+  busy,
+  run,
+  onReloadListing,
+  onSignedOut,
+}: {
+  listing?: Listing;
+  busy: boolean;
+  run: Run;
+  onReloadListing: () => void;
+  onSignedOut: (notice?: string) => void;
+}) {
+  const [isConfirmingDisconnect, setIsConfirmingDisconnect] = useState(false);
+
+  return (
+    <section className="panel">
+      <h2>Connection</h2>
+      <div className="actions">
+        <button type="button" disabled={busy} onClick={() => void run(async () => {
+          await request("session", { method: "DELETE" });
+          onSignedOut();
+        })}>
+          Sign out
+        </button>
+        {!isConfirmingDisconnect && (
+          <button
+            type="button"
+            className="danger"
+            disabled={busy}
+            onClick={() => {
+              setIsConfirmingDisconnect(true);
+              onReloadListing();
+            }}
+          >
+            Disconnect
+          </button>
+        )}
+      </div>
+      {isConfirmingDisconnect && (
+        <div className="confirm">
+          {!listing && <p role="status">Loading the payments not recorded yet…</p>}
+          {listing && listing.unbooked.length > 0 && (
+            <>
+              <p role="alert">These payments are not recorded in Holded yet. Record the refused ones by hand:</p>
+              <BookingRows bookings={listing.unbooked} busy={busy} />
+            </>
+          )}
+          {listing?.unbooked.length === 0 && <p>Every payment is recorded in Holded.</p>}
+          <p>Pay links stop working at once. Late payments are still recorded for 30 days.</p>
+          <div className="actions">
+            <button type="button" className="danger" disabled={busy || !listing} onClick={() => void run(async () => {
+              await request("connection", { method: "DELETE" });
+              onSignedOut(`Disconnected. ${revokeHint}`);
+            })}>
+              Confirm disconnect
+            </button>
+            <button type="button" disabled={busy} onClick={() => setIsConfirmingDisconnect(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Dashboard({
   connection,
   onChanged,
@@ -293,11 +436,9 @@ function Dashboard({
   onSignedOut: (notice?: string) => void;
 }) {
   const [listing, setListing] = useState<Listing>();
-  const [treasuries, setTreasuries] = useState<{ id: string; name: string }[]>();
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [isBusy, setIsBusy] = useState(false);
-  const [isConfirmingDisconnect, setIsConfirmingDisconnect] = useState(false);
 
   const loadListing = useCallback(async () => {
     setListing((await (await request("invoices")).json()) as Listing);
@@ -305,9 +446,6 @@ function Dashboard({
 
   useEffect(() => {
     void loadListing().catch((error: unknown) => setError(readMessage(error)));
-    void request("treasuries")
-      .then(async (response) => setTreasuries(((await response.json()) as { treasuries: { id: string; name: string }[] }).treasuries))
-      .catch(() => setTreasuries([]));
   }, [loadListing]);
 
   async function run(action: () => Promise<unknown>, done?: string) {
@@ -333,13 +471,6 @@ function Dashboard({
       });
       await loadListing();
     }, "The booking will be recorded in Holded in the next few minutes.");
-  }
-
-  function update(body: Record<string, string>, done: string) {
-    void run(async () => {
-      await request("connection", { method: "PUT", body });
-      await onChanged();
-    }, done);
   }
 
   async function copyLink(payUrl: string) {
@@ -413,101 +544,19 @@ function Dashboard({
         </section>
       ))}
 
-      <section className="panel">
-        <h2>Settings</h2>
-        <p>
-          {connection.mode === "test" ? "Test" : "Live"} · MONEI account {connection.moneiAccountId}
-        </p>
-        <label className="field">
-          Holded treasury account for recorded payments
-          <select
-            disabled={isBusy || !treasuries}
-            value={connection.treasuryId ?? ""}
-            onChange={(event) => {
-              if (event.currentTarget.value) update({ treasuryId: event.currentTarget.value }, "Treasury account saved.");
-            }}
-          >
-            <option value="" disabled>
-              Holded default
-            </option>
-            {treasuries?.map(({ id, name }) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <KeyForm
-          label="New Holded API key"
-          name="holdedKey"
-          submitLabel="Replace Holded key"
-          busy={isBusy}
-          onSubmit={async (holdedKey) => update({ holdedKey }, "Holded API key replaced.")}
-        />
-        <div className="actions">
-          <button type="button" disabled={isBusy} onClick={() => void run(() => startConnect({}))}>
-            Reconnect with MONEI
-          </button>
-        </div>
-        <KeyForm
-          label="New MONEI API key (same account)"
-          name="moneiKey"
-          submitLabel="Replace MONEI key"
-          busy={isBusy}
-          onSubmit={async (moneiKey) => update({ moneiKey }, "MONEI API key replaced.")}
-        />
-      </section>
+      <SettingsPanel connection={connection} busy={isBusy} run={run} onChanged={onChanged} />
 
-      <section className="panel">
-        <h2>Connection</h2>
-        <div className="actions">
-          <button type="button" disabled={isBusy} onClick={() => void run(async () => {
-            await request("session", { method: "DELETE" });
-            onSignedOut();
-          })}>
-            Sign out
-          </button>
-          {!isConfirmingDisconnect && (
-            <button
-              type="button"
-              className="danger"
-              disabled={isBusy}
-              onClick={() => {
-                // The unbooked list must be current: it is the merchant's last view of it.
-                setListing(undefined);
-                setIsConfirmingDisconnect(true);
-                void run(loadListing);
-              }}
-            >
-              Disconnect
-            </button>
-          )}
-        </div>
-        {isConfirmingDisconnect && (
-          <div className="confirm">
-            {!listing && <p role="status">Loading the payments not recorded yet…</p>}
-            {listing && listing.unbooked.length > 0 && (
-              <>
-                <p role="alert">These payments are not recorded in Holded yet. Record the refused ones by hand:</p>
-                <BookingRows bookings={listing.unbooked} busy={isBusy} />
-              </>
-            )}
-            {listing?.unbooked.length === 0 && <p>Every payment is recorded in Holded.</p>}
-            <p>Pay links stop working at once. Late payments are still recorded for 30 days.</p>
-            <div className="actions">
-              <button type="button" className="danger" disabled={isBusy || !listing} onClick={() => void run(async () => {
-                await request("connection", { method: "DELETE" });
-                onSignedOut(`Disconnected. ${revokeHint}`);
-              })}>
-                Confirm disconnect
-              </button>
-              <button type="button" disabled={isBusy} onClick={() => setIsConfirmingDisconnect(false)}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
+      <ConnectionPanel
+        listing={listing}
+        busy={isBusy}
+        run={run}
+        onReloadListing={() => {
+          // The unbooked list must be current: it is the merchant's last view of it.
+          setListing(undefined);
+          void run(loadListing);
+        }}
+        onSignedOut={onSignedOut}
+      />
     </>
   );
 }

@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { HoldedError } from "../holded/schemas.ts";
+import { HoldedError, holdedUnavailableMessage, isHoldedTransient } from "../holded/schemas.ts";
 import { log } from "../log.ts";
 import { readMoneiHttpStatus } from "../monei/errors.ts";
 
@@ -28,8 +28,8 @@ export async function readBody<Schema extends z.ZodType>(request: Request, schem
 export function failUpstream(event: string, ids: Record<string, string | undefined>, error: unknown) {
   if (error instanceof HoldedError) {
     log("warning", event, ids, error);
-    return error.kind === "retryable" || error.kind === "monthLimit"
-      ? fail(503, "Holded is not available right now. Try again later.")
+    return isHoldedTransient(error)
+      ? fail(503, holdedUnavailableMessage)
       : fail(502, "Holded gave an unexpected answer. Try again later.");
   }
   // A deadline abort reaches here as axios's CanceledError, with no status.

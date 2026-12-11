@@ -1,9 +1,8 @@
 import type { Booking } from "../db/bookings.ts";
+import { type Connection, MAX_RETENTION_MS } from "../db/connections.ts";
 import { respondJson } from "../http/respond.ts";
+import { buildPayUrl } from "../payLink.ts";
 import type { AppContext } from "./context.ts";
-import { buildPayUrl } from "./pay.ts";
-import type { Connection } from "./session.ts";
-import { MAX_RETENTION_MS } from "./sweep.ts";
 
 const RECENT_INVOICES = 50;
 
@@ -39,7 +38,10 @@ export async function listInvoices(_request: Request, ctx: AppContext, connectio
         invoiceId: row.invoiceId,
         documentNumber: row.documentNumber,
         approvedAt: row.approvedAt,
-        payUrl: buildPayUrl(ctx, await ctx.payLinks.createPayToken({ connectionId, invoiceId: row.invoiceId })),
+        payUrl: buildPayUrl(
+          ctx.env.PUBLIC_BASE_URL,
+          await ctx.payLinks.createPayToken({ connectionId, invoiceId: row.invoiceId }),
+        ),
         booking: booking && toBookingView(booking),
       };
     }),

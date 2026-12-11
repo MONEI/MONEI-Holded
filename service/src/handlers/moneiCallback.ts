@@ -1,13 +1,13 @@
 import type { Payment } from "@monei-js/node-sdk";
 import { z } from "zod";
 import { bookPayment, readBookingFields } from "../booking/book.ts";
+import { connectionIdSchema } from "../db/connections.ts";
+import { paymentIdSchema } from "../db/payments.ts";
 import { log } from "../log.ts";
 import { MoneiAuthError, readMoneiHttpStatus } from "../monei/errors.ts";
-import { createMoneiClient } from "../monei/client.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
 
-const connectionIdSchema = z.uuid();
-const callbackBody = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) });
+const callbackBody = z.object({ id: paymentIdSchema });
 
 const respond = (status: number) => new Response(null, { status });
 
@@ -33,7 +33,7 @@ export async function receiveMoneiCallback(request: Request, ctx: AppContext, co
   const deadline = createRequestDeadline();
   let payment: Payment;
   try {
-    const monei = createMoneiClient(await ctx.secrets.decrypt(connection.moneiKey), deadline);
+    const monei = await ctx.openMoneiFor(connection, deadline);
     payment = await monei.getPayment(paymentId);
   } catch (error) {
     if (readMoneiHttpStatus(error) === 404) return respond(204);
@@ -63,15 +63,13 @@ export async function receiveMoneiCallback(request: Request, ctx: AppContext, co
 
   const booking = await ctx.bookings.get(connectionId, paymentId);
   if (booking?.state !== "toBook") return respond(200);
-  const lock = await ctx.locks.take(connectionId, fields.invoiceId);
-  // The sweep books the marker later.
-  if (!lock) return respond(200);
-  try {
-    await bookPayment(ctx, { connection, paymentId, deadline });
-  } catch (error) {
-    log("critical", "callback_booking_failed", ids, error);
-  } finally {
-    await lock.release();
-  }
+  // A held lock leaves the marker to the sweep.
+  await ctx.locks.runWithLock(connectionId, fields.invoiceId, async () => {
+    try {
+      await bookPayment(ctx, { connection, paymentId, deadline });
+    } catch (error) {
+      log("critical", "callback_booking_failed", ids, error);
+    }
+  });
   return respond(200);
 }

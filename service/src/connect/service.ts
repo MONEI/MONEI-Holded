@@ -3,6 +3,7 @@ import { Connect, ConnectException, type ConnectResult } from "@monei-js/node-sd
 import { z } from "zod";
 import { alreadyConnected, createConnection } from "../connection/create.ts";
 import { type Mode, modes } from "../db/connections.ts";
+import { CONNECT_STATE_LIFETIME_SECONDS, type ConnectAttempt } from "../db/connectStates.ts";
 import type { Deadline } from "../deadline.ts";
 import type { Env } from "../env.ts";
 import type { AppContext } from "../handlers/context.ts";
@@ -19,6 +20,19 @@ export function getNonceCookieName(state: string) {
   return `__Host-holded-connect-${state}`;
 }
 
+// Browsers drop a `__Host-` cookie only when the clearing cookie repeats its attributes.
+function formatNonceCookie(state: string, value: string, maxAgeSeconds: number) {
+  return `${getNonceCookieName(state)}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+export function buildNonceCookie(state: string, nonce: string) {
+  return formatNonceCookie(state, nonce, CONNECT_STATE_LIFETIME_SECONDS);
+}
+
+export function buildNonceClearCookie(state: string) {
+  return formatNonceCookie(state, "", 0);
+}
+
 export function hashConnectValue(value: string) {
   return createHash("sha256").update(value).digest("base64url");
 }
@@ -27,7 +41,6 @@ export function buildRedirectUri(env: Env) {
   return new URL(`${env.PUBLIC_BASE_URL}/api/connect/callback`).href;
 }
 
-type Attempt = NonNullable<Awaited<ReturnType<AppContext["connectStates"]["consume"]>>>;
 export type ConnectOutcome = {
   state: ConnectPageState;
   status: number;
@@ -59,7 +72,7 @@ async function exchangeWithin(limitMs: number, exchange: Promise<ConnectResult>)
  */
 export async function completeConnect(
   ctx: AppContext,
-  { attempt, code, deadline }: { attempt: Attempt; code: string; deadline: Deadline },
+  { attempt, code, deadline }: { attempt: ConnectAttempt; code: string; deadline: Deadline },
 ): Promise<ConnectOutcome> {
   const { mode } = attempt;
   const offer = await exchangeWithin(

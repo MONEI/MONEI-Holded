@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { fail, readBody, respondNoContent } from "../http/respond.ts";
 import type { AppContext } from "./context.ts";
-import type { Connection } from "./session.ts";
+import { type Connection, connectionIdSchema } from "../db/connections.ts";
+import { paymentIdSchema } from "../db/payments.ts";
 
-const paymentIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
 // No body retries a booking of the session's connection; `connectionId` names an earlier one.
-const retryInput = z.strictObject({ connectionId: z.uuid().optional() }).default({});
+const retryInput = z.strictObject({ connectionId: connectionIdSchema.optional() }).default({});
 
 /**
  * The merchant's Retry of a `failed` booking: it becomes `toBook`, due now, for the sweep. A
@@ -15,7 +15,7 @@ const retryInput = z.strictObject({ connectionId: z.uuid().optional() }).default
 export async function retryBooking(request: Request, ctx: AppContext, connection: Connection, paymentId: string) {
   const input = await readBody(request, retryInput);
   if (!input) return fail(400, "Invalid retry request.");
-  if (!paymentIdPattern.test(paymentId)) return fail(404, "Booking not found.");
+  if (!paymentIdSchema.safeParse(paymentId).success) return fail(404, "Booking not found.");
 
   let targetId = connection.connectionId;
   if (input.connectionId && input.connectionId !== connection.connectionId) {

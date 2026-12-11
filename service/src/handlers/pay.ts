@@ -3,27 +3,24 @@ import { z } from "zod";
 import { bookPayment, readBookingFields } from "../booking/book.ts";
 import type { Deadline } from "../deadline.ts";
 import type { HoldedClient } from "../holded/client.ts";
-import type { HoldedContact } from "../holded/schemas.ts";
-import { HoldedError } from "../holded/schemas.ts";
+import type { HoldedContact, HoldedInvoice } from "../holded/schemas.ts";
+import { HoldedError, isHoldedNotFound } from "../holded/schemas.ts";
 import { type PageLanguage, pickPageLanguage } from "../language.ts";
 import { log } from "../log.ts";
-import { createMoneiClient, type MoneiClient } from "../monei/client.ts";
+import type { MoneiClient } from "../monei/client.ts";
 import { MoneiAuthError, readMoneiHttpStatus } from "../monei/errors.ts";
-import { decidePaidAction, decidePayAction, isPaidStatus, type PayInvoice } from "../pay/decide.ts";
+import { decidePaidAction, decidePayAction, isPaidStatus, type PayAction, type PayInvoice } from "../pay/decide.ts";
+import { buildPayUrl } from "../payLink.ts";
 import { payMessages } from "../pay/messages.ts";
 import { renderPayPage } from "../pay/pages.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
-import type { Connection } from "./session.ts";
+import type { Booking } from "../db/bookings.ts";
+import type { Connection } from "../db/connections.ts";
+import type { Invoice } from "../db/invoices.ts";
 
 // Bounds the Holded reads that presses of "Pagar" (by anyone with the link) can cause.
 const HOLDED_READ_TTL_MS = 5 * 60_000;
 const email = z.email();
-
-type InvoiceRow = NonNullable<Awaited<ReturnType<AppContext["invoices"]["get"]>>>;
-
-export function buildPayUrl(ctx: AppContext, token: string) {
-  return `${ctx.env.PUBLIC_BASE_URL}/api/pay/${token}`;
-}
 
 /**
  * The contact fields MONEI accepts: `customer.email` must pass `z.email()` and `customer.name`
@@ -41,7 +38,7 @@ async function readCustomer(holded: HoldedClient, contactId: string) {
   try {
     return toCustomer(await holded.getContact(contactId));
   } catch (error) {
-    if (error instanceof HoldedError && error.status === 404) return undefined;
+    if (isHoldedNotFound(error)) return undefined;
     throw error;
   }
 }
@@ -62,13 +59,9 @@ function redirectToPayment(payment: Payment, language: PageLanguage) {
 async function bookWithLock(ctx: AppContext, connection: Connection, payment: Payment, deadline: Deadline) {
   const fields = readBookingFields(payment);
   if (!fields) return;
-  const lock = await ctx.locks.take(connection.connectionId, fields.invoiceId);
-  if (!lock) return;
-  try {
-    await bookPayment(ctx, { connection, paymentId: payment.id, fields, deadline });
-  } finally {
-    await lock.release();
-  }
+  await ctx.locks.runWithLock(connection.connectionId, fields.invoiceId, () =>
+    bookPayment(ctx, { connection, paymentId: payment.id, fields, deadline }),
+  );
 }
 
 /**
@@ -91,7 +84,7 @@ export async function showPayPage(request: Request, ctx: AppContext, token: stri
   return renderPayPage(language, {
     kind: "pay",
     documentNumber: row.documentNumber,
-    formAction: buildPayUrl(ctx, token),
+    formAction: buildPayUrl(ctx.env.PUBLIC_BASE_URL, token),
   });
 }
 
@@ -99,13 +92,13 @@ export async function showPayPage(request: Request, ctx: AppContext, token: stri
  * The buyer back from MONEI. Works on a disconnected connection too: a buyer who just paid never
  * sees "Enlace no válido". Undefined means the pay page.
  */
-async function readReturnPage(ctx: AppContext, connection: Connection, row: InvoiceRow, language: PageLanguage) {
+async function readReturnPage(ctx: AppContext, connection: Connection, row: Invoice, language: PageLanguage) {
   const { connectionId } = connection;
   const paymentId = row.paymentId;
   if (!paymentId) return undefined;
   try {
     const deadline = createRequestDeadline();
-    const monei = createMoneiClient(await ctx.secrets.decrypt(connection.moneiKey), deadline);
+    const monei = await ctx.openMoneiFor(connection, deadline);
     const payment = await monei.getPayment(paymentId);
     const booking = await ctx.bookings.get(connectionId, paymentId);
     if (decidePaidAction({ payment, booking, now: Date.now() }) === "book") {
@@ -129,14 +122,7 @@ export async function payInvoice(request: Request, ctx: AppContext, token: strin
   if (!target) return renderPayPage(pickPageLanguage({ acceptLanguage }), { kind: "invalid" });
   const { connectionId, invoiceId } = target;
 
-  const lock = await ctx.locks.take(connectionId, invoiceId);
-  if (!lock) {
-    const row = await ctx.invoices.get(connectionId, invoiceId);
-    return renderPayPage(pickPageLanguage({ invoiceLanguage: row?.language, acceptLanguage }), {
-      kind: "inProgress",
-    });
-  }
-  try {
+  const outcome = await ctx.locks.runWithLock(connectionId, invoiceId, async () => {
     // Read under the lock: the Holded webhook relies on it to see a payment this POST creates.
     const connection = await ctx.connections.get(connectionId);
     const row = connection ? await ctx.invoices.get(connectionId, invoiceId) : undefined;
@@ -144,20 +130,76 @@ export async function payInvoice(request: Request, ctx: AppContext, token: strin
     if (!connection || connection.disconnectedAt !== undefined || !row) {
       return renderPayPage(language, { kind: "invalid" });
     }
-    return await payWithLock(ctx, { connection, row, invoiceId, token, acceptLanguage, language });
-  } finally {
-    await lock.release();
-  }
+    return payWithLock(ctx, { connection, row, invoiceId, token, acceptLanguage, language });
+  });
+  if (outcome !== "held") return outcome.value;
+  const row = await ctx.invoices.get(connectionId, invoiceId);
+  return renderPayPage(pickPageLanguage({ invoiceLanguage: row?.language, acceptLanguage }), { kind: "inProgress" });
 }
 
 type PayRequest = {
   connection: Connection;
-  row: InvoiceRow;
+  row: Invoice;
   invoiceId: string;
   token: string;
   acceptLanguage: string | null;
   language: PageLanguage;
 };
+
+type SettledAction = Exclude<PayAction, "replace" | "cancelOnly">;
+
+// "replace" and "cancelOnly" need a PENDING payment to cancel; without one the buyer waits.
+function toSettledAction(action: PayAction): SettledAction {
+  return action === "replace" || action === "cancelOnly" ? "inProgress" : action;
+}
+
+/**
+ * The cached Holded read while it is fresh, else a Holded read (cached for the next POST); the
+ * page language follows a fresh read. "gone" when Holded has no such invoice.
+ */
+async function readPayInvoice(
+  ctx: AppContext,
+  holded: HoldedClient,
+  { connection, row, invoiceId, acceptLanguage, language }: PayRequest,
+  now: number,
+): Promise<{ invoice: PayInvoice; contactId?: string; language: PageLanguage } | "gone"> {
+  if (row.holded && now - row.holded.readAt < HOLDED_READ_TTL_MS) return { invoice: row.holded, language };
+  let read: HoldedInvoice;
+  try {
+    read = await holded.getInvoice(invoiceId);
+  } catch (error) {
+    if (isHoldedNotFound(error)) return "gone";
+    throw error;
+  }
+  await ctx.invoices.setHoldedRead(connection.connectionId, invoiceId, { invoice: read, seenChanges: row.holdedChanges });
+  return {
+    invoice: read,
+    contactId: read.contactId,
+    language: pickPageLanguage({ invoiceLanguage: read.language, acceptLanguage }),
+  };
+}
+
+/**
+ * Decides the pay action. For "replace" and "cancelOnly" it cancels the PENDING payment first
+ * and decides again, so the result never needs a cancel. Returns the payment the action uses.
+ */
+async function cancelAndDecide(
+  monei: MoneiClient,
+  { invoice, payment, booking, now }: { invoice: PayInvoice; payment?: Payment; booking?: Booking; now: number },
+): Promise<{ action: SettledAction; payment?: Payment }> {
+  const action = decidePayAction({ invoice, payment, booking, now });
+  if ((action !== "replace" && action !== "cancelOnly") || !payment) return { action: toSettledAction(action), payment };
+
+  const result = await monei.cancelPayment(payment.id);
+  if (!("refused" in result)) {
+    const canceled = { status: "CANCELED", amount: payment.amount };
+    return { action: toSettledAction(decidePayAction({ invoice, payment: canceled, booking, now })), payment };
+  }
+  // The buyer may be confirming it now, or it just became final.
+  const current = await monei.getPayment(payment.id);
+  if (current.status === "PENDING") return { action: "inProgress", payment: current };
+  return { action: toSettledAction(decidePayAction({ invoice, payment: current, booking, now })), payment: current };
+}
 
 async function payWithLock(ctx: AppContext, request: PayRequest) {
   const { connection, row, invoiceId } = request;
@@ -166,8 +208,8 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
   let language = request.language;
   const deadline = createRequestDeadline();
   try {
-    const monei = createMoneiClient(await ctx.secrets.decrypt(connection.moneiKey), deadline);
-    let payment = row.paymentId ? await monei.getPayment(row.paymentId) : undefined;
+    const monei = await ctx.openMoneiFor(connection, deadline);
+    const current = row.paymentId ? await monei.getPayment(row.paymentId) : undefined;
     const booking = row.paymentId ? await ctx.bookings.get(connectionId, row.paymentId) : undefined;
     const now = Date.now();
 
@@ -175,45 +217,23 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
     const book = (paid: Payment) =>
       bookPayment(ctx, { connection, paymentId: paid.id, fields: readBookingFields(paid), deadline });
 
-    const paidAction = decidePaidAction({ payment, booking, now });
-    if (paidAction && payment) {
-      if (paidAction === "book") await book(payment);
+    const paidAction = decidePaidAction({ payment: current, booking, now });
+    if (paidAction && current) {
+      if (paidAction === "book") await book(current);
       return renderPayPage(language, { kind: "thanks" });
     }
 
-    const holded = ctx.openHolded(await ctx.secrets.decrypt(connection.holdedKey), deadline);
-    let invoice: PayInvoice;
-    let contactId: string | undefined;
-    if (row.holded && now - row.holded.readAt < HOLDED_READ_TTL_MS) {
-      invoice = row.holded;
-    } else {
-      try {
-        const read = await holded.getInvoice(invoiceId);
-        invoice = read;
-        contactId = read.contactId;
-        await ctx.invoices.setHoldedRead(connectionId, invoiceId, { invoice: read, seenChanges: row.holdedChanges });
-        language = pickPageLanguage({ invoiceLanguage: read.language, acceptLanguage: request.acceptLanguage });
-      } catch (error) {
-        if (!(error instanceof HoldedError) || error.status !== 404) throw error;
-        // The invoice is gone: its PENDING payment must not be paid.
-        if (payment?.status === "PENDING") await monei.cancelPayment(payment.id);
-        return renderPayPage(language, { kind: "nothingPending" });
-      }
+    const holded = await ctx.openHoldedFor(connection, deadline);
+    const read = await readPayInvoice(ctx, holded, request, now);
+    if (read === "gone") {
+      // The invoice is gone: its PENDING payment must not be paid.
+      if (current?.status === "PENDING") await monei.cancelPayment(current.id);
+      return renderPayPage(language, { kind: "nothingPending" });
     }
+    const { invoice, contactId } = read;
+    language = read.language;
 
-    let action = decidePayAction({ invoice, payment, booking, now });
-    if ((action === "replace" || action === "cancelOnly") && payment) {
-      const result = await monei.cancelPayment(payment.id);
-      if ("refused" in result) {
-        // The buyer may be confirming it now, or it just became final.
-        payment = await monei.getPayment(payment.id);
-        if (payment.status === "PENDING") return renderPayPage(language, { kind: "inProgress" });
-        action = decidePayAction({ invoice, payment, booking, now });
-      } else {
-        action = decidePayAction({ invoice, payment: { status: "CANCELED", amount: payment.amount }, booking, now });
-      }
-    }
-
+    const { action, payment } = await cancelAndDecide(monei, { invoice, payment: current, booking, now });
     switch (action) {
       case "reuse":
         return payment ? redirectToPayment(payment, language) : renderPayPage(language, { kind: "inProgress" });
@@ -228,9 +248,6 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
       case "contactMerchant":
       case "inProgress":
         return renderPayPage(language, { kind: action });
-      default:
-        // replace and cancelOnly were turned into another action above.
-        return renderPayPage(language, { kind: "inProgress" });
     }
   } catch (error) {
     log(error instanceof HoldedError ? "warning" : "critical", "pay_failed", ids, error);
@@ -256,7 +273,7 @@ async function createMoneiPayment(
   // A cached invoice read has no contact, and a merchant may delete the contact of an approved
   // invoice: the hosted page asks the buyer.
   const customer = contactId ? await readCustomer(holded, contactId) : undefined;
-  const payUrl = buildPayUrl(ctx, token);
+  const payUrl = buildPayUrl(ctx.env.PUBLIC_BASE_URL, token);
   let payment: Payment;
   try {
     payment = await monei.createPayment({

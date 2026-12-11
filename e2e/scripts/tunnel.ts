@@ -1,9 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
 import { compose, generatedDirectory, generatedEnvFile } from "./compose.ts";
+import { quickTunnelHostSource } from "./webhooks.ts";
 
-const quickTunnelUrl = /https:\/\/[a-z0-9-]+\.trycloudflare\.com\b/;
-export const quickTunnelHost = /\b[a-z0-9-]+\.trycloudflare\.com\b/gi;
+const quickTunnelUrl = new RegExp(String.raw`https://${quickTunnelHostSource}\b`);
+export const quickTunnelHost = new RegExp(String.raw`\b${quickTunnelHostSource}\b`, "gi");
 const requestFailed = /failed to request quick tunnel|\b429\b/i;
 const registrationTimeout = 30_000;
 const retryDelays = [15_000, 30_000, 60_000];

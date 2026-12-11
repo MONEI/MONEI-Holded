@@ -1,16 +1,16 @@
 import { z } from "zod";
+import type { Connection } from "../db/connections.ts";
 import { alreadyConnected, createConnection } from "../connection/create.ts";
 import { setUpWebhook } from "../connection/health.ts";
 import { checkHoldedKey } from "../connection/holdedChecks.ts";
 import type { HoldedClient } from "../holded/client.ts";
-import { HoldedError } from "../holded/schemas.ts";
+import { isHoldedNotFound } from "../holded/schemas.ts";
 import { fail, failUpstream, readBody, respondJson, respondNoContent } from "../http/respond.ts";
 import { log } from "../log.ts";
-import { createMoneiClient } from "../monei/client.ts";
 import { verifyMoneiKey } from "../monei/credentials.ts";
 import { MoneiAuthError } from "../monei/errors.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
-import { apiKey, type Connection } from "./session.ts";
+import { apiKey } from "./session.ts";
 
 const connectInput = z.strictObject({ holdedKey: apiKey, moneiKey: apiKey });
 const updateInput = z
@@ -56,7 +56,7 @@ export async function connectManually(request: Request, ctx: AppContext) {
 export async function readConnection(_request: Request, ctx: AppContext, connection: Connection) {
   let moneiKey: "ok" | "refused" | "unknown";
   try {
-    await createMoneiClient(await ctx.secrets.decrypt(connection.moneiKey), createRequestDeadline()).getAllowed();
+    await (await ctx.openMoneiFor(connection, createRequestDeadline())).getAllowed();
     moneiKey = "ok";
   } catch (error) {
     if (error instanceof MoneiAuthError) {
@@ -105,7 +105,7 @@ async function proveSameHoldedCompany(
       await holded.getWebhook(webhookId);
       return { isWebhookGone: false };
     } catch (error) {
-      if (!(error instanceof HoldedError && error.status === 404)) throw error;
+      if (!isHoldedNotFound(error)) throw error;
     }
   }
   const [newest] = await ctx.invoices.listRecent(connection.connectionId, 1);
@@ -113,7 +113,7 @@ async function proveSameHoldedCompany(
   try {
     await holded.getInvoice(newest.invoiceId);
   } catch (error) {
-    if (error instanceof HoldedError && error.status === 404) return { error: otherCompany };
+    if (isHoldedNotFound(error)) return { error: otherCompany };
     throw error;
   }
   return { isWebhookGone: true };
@@ -170,7 +170,7 @@ export async function disconnectConnection(_request: Request, ctx: AppContext, c
   }
   if (webhookId) {
     try {
-      const holded = ctx.openHolded(await ctx.secrets.decrypt(connection.holdedKey), createRequestDeadline());
+      const holded = await ctx.openHoldedFor(connection, createRequestDeadline());
       await holded.deleteWebhook(webhookId);
     } catch (error) {
       log("warning", "webhook_delete_failed", { connectionId }, error);
@@ -180,7 +180,7 @@ export async function disconnectConnection(_request: Request, ctx: AppContext, c
 }
 
 export async function recreateWebhook(_request: Request, ctx: AppContext, connection: Connection) {
-  const holded = ctx.openHolded(await ctx.secrets.decrypt(connection.holdedKey), createRequestDeadline());
+  const holded = await ctx.openHoldedFor(connection, createRequestDeadline());
   const { error } = await setUpWebhook(connection.connectionId, holded, ctx);
   return error ? fail(422, error) : respondNoContent();
 }

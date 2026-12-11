@@ -2,10 +2,9 @@ import type { Payment } from "@monei-js/node-sdk";
 import { type Booking, type BookingFields, QUIET_PERIOD_MS } from "../db/bookings.ts";
 import type { Deadline } from "../deadline.ts";
 import type { AppContext } from "../handlers/context.ts";
-import type { Connection } from "../handlers/session.ts";
+import type { Connection } from "../db/connections.ts";
 import { HoldedError } from "../holded/schemas.ts";
 import { log } from "../log.ts";
-import { createMoneiClient } from "../monei/client.ts";
 import { MoneiAuthError } from "../monei/errors.ts";
 import { isPaidStatus } from "../pay/decide.ts";
 import { toMadridDate } from "./madridDate.ts";
@@ -81,7 +80,7 @@ export async function bookPayment(
 async function postOnce(ctx: AppContext, connection: Connection, booking: Booking, deadline: Deadline) {
   const { connectionId } = connection;
   const { paymentId, invoiceId } = booking;
-  const holded = ctx.openHolded(await ctx.secrets.decrypt(connection.holdedKey), deadline);
+  const holded = await ctx.openHoldedFor(connection, deadline);
   const invoice = await holded.getInvoice(invoiceId);
 
   // Holded keeps no description to search, so an earlier POST that landed is a payment id that
@@ -96,7 +95,7 @@ async function postOnce(ctx: AppContext, connection: Connection, booking: Bookin
     }
   }
 
-  const monei = createMoneiClient(await ctx.secrets.decrypt(connection.moneiKey), deadline);
+  const monei = await ctx.openMoneiFor(connection, deadline);
   const payment = await monei.getPayment(paymentId);
   if (payment.status === "REFUNDED") {
     const { amount, method, paidAt } = booking;

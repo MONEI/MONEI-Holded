@@ -1,13 +1,22 @@
 import nock from "nock";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Deadline } from "../../src/deadline.ts";
+import { log } from "../../src/log.ts";
 import { createMoneiClient } from "../../src/monei/client.ts";
-import { MoneiAuthError, sanitizeError } from "../../src/monei/errors.ts";
+import { MoneiAuthError } from "../../src/monei/errors.ts";
 
 const api = "https://api.monei.com";
 const key = "pk" + "_test_client_fixture";
 const paymentId = "af6029f80f5fc73a8ad2753eea0b1be0";
 const requestId = "1d1c5c4e-7a3a-4a8e-9f0e-2b9d4a3c5e61";
+
+function readLoggedError(error: unknown): unknown {
+  const write = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  log("error", "test_failed", {}, error);
+  const [line] = write.mock.calls.at(-1) ?? [];
+  write.mockRestore();
+  return (JSON.parse(String(line)) as { error: unknown }).error;
+}
 
 beforeEach(() => nock.disableNetConnect());
 afterEach(() => {
@@ -38,7 +47,7 @@ it("keeps a create 400's status and message for the log", async () => {
     .createPayment({ amount: 12100, currency: "EUR", orderId: "6b1ae08e5c3f4a0012345678" })
     .catch((caught: unknown) => caught);
 
-  expect(sanitizeError(error)).toEqual({
+  expect(readLoggedError(error)).toEqual({
     name: "ApiException",
     status: "ERROR",
     statusCode: 400,
@@ -89,7 +98,7 @@ it("turns a 403 with no body into MoneiAuthError without the request headers", a
     .catch((caught: unknown) => caught);
 
   expect(error).toBeInstanceOf(MoneiAuthError);
-  expect(JSON.stringify(sanitizeError(error))).toBe('{"name":"MoneiAuthError","statusCode":403}');
+  expect(JSON.stringify(readLoggedError(error))).toBe('{"name":"MoneiAuthError","statusCode":403}');
   expect(JSON.stringify(error)).not.toContain(key);
 });
 

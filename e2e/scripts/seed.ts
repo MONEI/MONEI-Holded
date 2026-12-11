@@ -27,15 +27,18 @@ async function writeSeed(data: SeedData) {
 
 async function listAll<T>(path: string) {
   const items: T[] = [];
-  let cursor: string | null = null;
-  do {
-    const separator = path.includes("?") ? "&" : "?";
-    const query: string = cursor ? `${separator}cursor=${encodeURIComponent(cursor)}` : "";
+  const seen = new Set<string>();
+  const separator = path.includes("?") ? "&" : "?";
+  let query = "";
+  for (;;) {
     const { data } = await callHolded<Page<T>>("GET", `${path}${query}`);
     items.push(...data.items);
-    cursor = data.has_more ? data.cursor : null;
-  } while (cursor);
-  return items;
+    if (!data.has_more) return items;
+    // Each page costs the shared monthly Holded quota: never loop on a cursor that does not move.
+    if (!data.cursor || seen.has(data.cursor)) throw new TypeError(`Holded ${path} pagination returned no new cursor`);
+    seen.add(data.cursor);
+    query = `${separator}cursor=${encodeURIComponent(data.cursor)}`;
+  }
 }
 
 /** Deletes the webhooks that earlier e2e runs left; any other webhook on the account stays. */

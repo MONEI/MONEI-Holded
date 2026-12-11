@@ -13,7 +13,7 @@ import {
   string,
   UpdateItemCommand,
 } from "dynamodb-toolbox";
-import { isWriteConflict } from "./conflicts.ts";
+import { writeUnlessConflict } from "./conflicts.ts";
 import { getConnectionPartition } from "./connections.ts";
 import type { AppTable } from "./table.ts";
 
@@ -66,8 +66,8 @@ export function createInvoices(table: AppTable) {
     changeCondition?: { attr: "holdedChanges"; exists: false } | { attr: "holdedChanges"; eq: number },
   ) {
     const isDrop = fields.holded === "drop";
-    try {
-      await entity
+    return writeUnlessConflict(() =>
+      entity
         .build(UpdateItemCommand)
         .item({
           ...getInvoiceKey(connectionId, invoiceId),
@@ -76,12 +76,8 @@ export function createInvoices(table: AppTable) {
           ...(isDrop && { holdedChanges: $add(1) }),
         })
         .options({ condition: changeCondition ? { and: [existingInvoice, changeCondition] } : existingInvoice })
-        .send();
-      return "written" as const;
-    } catch (error) {
-      if (isWriteConflict(error)) return "unchanged" as const;
-      throw error;
-    }
+        .send(),
+    );
   }
 
   return {
@@ -151,3 +147,5 @@ export function createInvoices(table: AppTable) {
     },
   };
 }
+
+export type Invoice = NonNullable<Awaited<ReturnType<ReturnType<typeof createInvoices>["get"]>>>;

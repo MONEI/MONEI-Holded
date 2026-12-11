@@ -1,6 +1,7 @@
+import { connectionIdSchema } from "../db/connections.ts";
 import type { AppContext } from "../handlers/context.ts";
 import type { HoldedClient } from "../holded/client.ts";
-import { HoldedError } from "../holded/schemas.ts";
+import { HoldedError, isHoldedNotFound } from "../holded/schemas.ts";
 
 // A well-formed id that no Holded document has: a 404 proves the scope, and nothing is written.
 const MISSING_ID = "000000000000000000000000";
@@ -17,7 +18,7 @@ function readWebhookConnectionId(url: string, publicBaseUrl: string) {
   const prefix = buildWebhookUrl(publicBaseUrl, "");
   if (!url.startsWith(prefix)) return undefined;
   const connectionId = url.slice(prefix.length);
-  return /^[\w-]{1,128}$/.test(connectionId) ? connectionId : undefined;
+  return connectionIdSchema.safeParse(connectionId).success ? connectionId : undefined;
 }
 
 /** The refusal to show for a Holded key that cannot do what the connector needs, if any. */
@@ -67,7 +68,7 @@ export async function clearStaleWebhooks(
   }
   for (const webhook of ours.filter(({ isActive }) => !isActive)) {
     await holded.deleteWebhook(webhook.webhookId).catch((error: unknown) => {
-      if (!(error instanceof HoldedError && error.status === 404)) throw error;
+      if (!isHoldedNotFound(error)) throw error;
     });
   }
   return { hasOwnWebhook: ours.some((webhook) => webhook.isActive) };
@@ -82,34 +83,35 @@ export async function checkHoldedKey(
   deps: Deps,
   { excludeConnectionId }: { excludeConnectionId?: string } = {},
 ): Promise<{ error: string } | undefined> {
-  const probes = await Promise.allSettled([
-    holded.listTreasuries(),
-    holded.getInvoice(MISSING_ID),
-    holded.getContact(MISSING_ID),
-    holded.createInvoicePayment(MISSING_ID, {
-      amount: 1,
-      date: new Date().toISOString().slice(0, 10),
-      description: "MONEI connection check",
-    }),
+  // One parallel round: the treasury list must load, and each missing-id probe must answer 404.
+  const [[treasuryProbe], missingIdProbes] = await Promise.all([
+    Promise.allSettled([holded.listTreasuries()]),
+    Promise.allSettled([
+      holded.getInvoice(MISSING_ID),
+      holded.getContact(MISSING_ID),
+      holded.createInvoicePayment(MISSING_ID, {
+        amount: 1,
+        date: new Date().toISOString().slice(0, 10),
+        description: "MONEI connection check",
+      }),
+    ]),
   ]);
-  for (const [index, probe] of probes.entries()) {
-    const isMissingIdProbe = index > 0;
-    if (probe.status === "fulfilled") {
-      if (isMissingIdProbe) return { error: "Holded gave an unexpected answer to the key check." };
-      continue;
-    }
-    if (isMissingIdProbe && probe.reason instanceof HoldedError && probe.reason.status === 404) continue;
-    const refusal = readKeyRefusal(probe.reason);
-    if (refusal) return { error: refusal };
-    throw probe.reason;
+  if (treasuryProbe.status === "rejected") return refuseOrThrow(treasuryProbe.reason);
+  for (const probe of missingIdProbes) {
+    if (probe.status === "fulfilled") return { error: "Holded gave an unexpected answer to the key check." };
+    if (!isHoldedNotFound(probe.reason)) return refuseOrThrow(probe.reason);
   }
 
   try {
     const result = await clearStaleWebhooks(holded, deps, excludeConnectionId);
     return "error" in result ? result : undefined;
   } catch (error) {
-    const refusal = readKeyRefusal(error);
-    if (refusal) return { error: refusal };
-    throw error;
+    return refuseOrThrow(error);
   }
+}
+
+function refuseOrThrow(error: unknown) {
+  const refusal = readKeyRefusal(error);
+  if (refusal) return { error: refusal };
+  throw error;
 }

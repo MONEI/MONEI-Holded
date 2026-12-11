@@ -32,6 +32,17 @@ export class HoldedError extends Error {
   }
 }
 
+export const holdedUnavailableMessage = "Holded is not available right now. Try again later.";
+
+export function isHoldedNotFound(error: unknown): error is HoldedError {
+  return error instanceof HoldedError && error.status === 404;
+}
+
+/** An outage or a quota that ends: the same call may work later. */
+export function isHoldedTransient(error: unknown): error is HoldedError {
+  return error instanceof HoldedError && (error.kind === "retryable" || error.kind === "monthLimit");
+}
+
 const errorBody = z.object({ detail: z.string().optional(), message: z.string().optional() });
 const missingScope = /^Insufficient permissions: ([\w:.-]+) required\.$/;
 const takenEvent = /already has a webhook subscribed to event "([\w.]+)"/;
@@ -56,11 +67,11 @@ function parseErrorBody(text: string) {
   }
 }
 
-export function toHoldedError(status: number, headers: Headers, text: string, now = Date.now()) {
+export function toHoldedError(status: number, headers: Headers, text: string) {
   if (status === 429) {
     // The window decides: retrying a month 429 before the reset only spends attempts.
     return headers.get("x-ratelimit-window") === "month"
-      ? new HoldedError({ status, kind: "monthLimit", retryAt: readRetryAt(headers, now) })
+      ? new HoldedError({ status, kind: "monthLimit", retryAt: readRetryAt(headers, Date.now()) })
       : new HoldedError({ status, kind: "retryable" });
   }
   if (status >= 500) return new HoldedError({ status, kind: "retryable" });

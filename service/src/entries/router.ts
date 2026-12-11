@@ -15,6 +15,7 @@ import { receiveMoneiCallback } from "../handlers/moneiCallback.ts";
 import { payInvoice, showPayPage } from "../handlers/pay.ts";
 import { requireSession, signIn, signOut } from "../handlers/session.ts";
 import { readTreasuries } from "../handlers/treasuries.ts";
+import { readBasePath } from "../env.ts";
 import { fail } from "../http/respond.ts";
 import { isSameOrigin } from "../http/writeGuard.ts";
 
@@ -72,7 +73,7 @@ function matchRoute(path: string) {
 
 export function createRouter(ctx: AppContext): Router {
   const { env } = ctx;
-  const basePath = new URL(env.PUBLIC_BASE_URL).pathname.replace(/\/$/, "");
+  const basePath = readBasePath(env.PUBLIC_BASE_URL);
 
   return async (request) => {
     const path = new URL(request.url).pathname;

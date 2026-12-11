@@ -3,11 +3,10 @@ import { Connect } from "@monei-js/node-sdk";
 import { z } from "zod";
 import { checkHoldedKey } from "../connection/holdedChecks.ts";
 import { type Mode, modes } from "../db/connections.ts";
-import { CONNECT_STATE_LIFETIME_SECONDS } from "../db/connectStates.ts";
 import { type AppContext, createRequestDeadline } from "../handlers/context.ts";
 import { apiKey, requireSession } from "../handlers/session.ts";
 import { fail, failUpstream, readBody, respondJson } from "../http/respond.ts";
-import { buildRedirectUri, getNonceCookieName, hashConnectValue } from "./service.ts";
+import { buildNonceCookie, buildRedirectUri, hashConnectValue } from "./service.ts";
 
 // A Reconnect sends no fields: it uses the session's connection and that connection's mode.
 const startInput = z.union([z.strictObject({ holdedKey: apiKey, mode: z.enum(modes) }), z.strictObject({})]);
@@ -24,7 +23,7 @@ async function beginConnect(
   const nonce = randomBytes(32).toString("base64url");
   await ctx.connectStates.create(state, { ...fields, verifier, nonceHash: hashConnectValue(nonce) });
   return respondJson({ url }, 200, {
-    "set-cookie": `${getNonceCookieName(state)}=${nonce}; Path=/; Max-Age=${CONNECT_STATE_LIFETIME_SECONDS}; HttpOnly; Secure; SameSite=Lax`,
+    "set-cookie": buildNonceCookie(state, nonce),
   });
 }
 

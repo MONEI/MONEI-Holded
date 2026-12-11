@@ -1,6 +1,6 @@
 import { createSecrets } from "../crypto/secrets.ts";
 import { createBookings } from "../db/bookings.ts";
-import { createConnections } from "../db/connections.ts";
+import { type Connection, createConnections } from "../db/connections.ts";
 import { createConnectStates } from "../db/connectStates.ts";
 import { createInvoices } from "../db/invoices.ts";
 import { createLocks } from "../db/locks.ts";
@@ -9,6 +9,7 @@ import type { AppTable } from "../db/table.ts";
 import { Deadline } from "../deadline.ts";
 import type { Env } from "../env.ts";
 import { createHoldedClient } from "../holded/client.ts";
+import { createMoneiClient } from "../monei/client.ts";
 import { buildMoneiUserAgent } from "../monei/userAgent.ts";
 import { createPayLinks } from "../payLink.ts";
 import { createSessions } from "../session.ts";
@@ -16,6 +17,8 @@ import { createSessions } from "../session.ts";
 export function createAppContext(env: Env, table: AppTable) {
   const secrets = createSecrets(env);
   const userAgent = buildMoneiUserAgent();
+  const openHolded = (apiKey: string, deadline: Deadline) =>
+    createHoldedClient({ apiKey, baseUrl: env.HOLDED_API_URL, userAgent, deadline });
   return {
     env,
     secrets,
@@ -27,8 +30,14 @@ export function createAppContext(env: Env, table: AppTable) {
     bookings: createBookings(table),
     sessions: createSessions(secrets),
     payLinks: createPayLinks(secrets),
-    openHolded: (apiKey: string, deadline: Deadline) =>
-      createHoldedClient({ apiKey, baseUrl: env.HOLDED_API_URL, userAgent, deadline }),
+    /** For a key the merchant just typed. */
+    openHolded,
+    /** With the connection's stored (encrypted) Holded key. */
+    openHoldedFor: async ({ holdedKey }: Pick<Connection, "holdedKey">, deadline: Deadline) =>
+      openHolded(await secrets.decrypt(holdedKey), deadline),
+    /** With the connection's stored (encrypted) MONEI key. */
+    openMoneiFor: async ({ moneiKey }: Pick<Connection, "moneiKey">, deadline: Deadline) =>
+      createMoneiClient(await secrets.decrypt(moneiKey), deadline),
   };
 }
 

@@ -1,6 +1,10 @@
 import { Entity, GetItemCommand, item, number, PutItemCommand, string } from "dynamodb-toolbox";
+import { z } from "zod";
 import { getConnectionPartition } from "./connections.ts";
 import type { AppTable } from "./table.ts";
+
+/** A MONEI payment id, as routes and callback bodies accept it. */
+export const paymentIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 
 function getPaymentKey(connectionId: string, paymentId: string) {
   return { PK: getConnectionPartition(connectionId), SK: `PAY#${paymentId}` };

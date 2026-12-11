@@ -14,7 +14,7 @@ import {
   UpdateItemCommand,
 } from "dynamodb-toolbox";
 import type { Condition, FormattedItem, UpdateItemInput } from "dynamodb-toolbox";
-import { isWriteConflict } from "./conflicts.ts";
+import { isWriteConflict, writeUnlessConflict } from "./conflicts.ts";
 import { getConnectionPartition } from "./connections.ts";
 import type { AppTable } from "./table.ts";
 
@@ -36,12 +36,21 @@ function getBookingKey(connectionId: string, paymentId: string) {
   return { PK: getConnectionPartition(connectionId), SK: `${bookingPrefix}${paymentId}` };
 }
 
+function getDuePartition(connectionId: string) {
+  return `DUE#${connectionId}`;
+}
+
+// Zero-padded, so the text order of the `due` index is the time order.
+function formatDueSortKey(time: number) {
+  return String(time).padStart(16, "0");
+}
+
 // Only `toBook` rows carry the sparse `due` index keys; the sort key orders by due time.
 function buildDue(connectionId: string, paymentId: string, nextAttemptAt: number) {
   return {
     nextAttemptAt,
-    duePK: `DUE#${connectionId}`,
-    dueSK: `${String(nextAttemptAt).padStart(16, "0")}#${paymentId}`,
+    duePK: getDuePartition(connectionId),
+    dueSK: `${formatDueSortKey(nextAttemptAt)}#${paymentId}`,
   };
 }
 
@@ -83,17 +92,13 @@ export function createBookings(table: AppTable) {
     fields: Omit<UpdateItemInput<typeof entity>, "PK" | "SK">,
     condition: Condition<typeof entity>,
   ) {
-    try {
-      await entity
+    return writeUnlessConflict(() =>
+      entity
         .build(UpdateItemCommand)
         .item({ ...getBookingKey(connectionId, paymentId), ...fields })
         .options({ condition })
-        .send();
-      return "written" as const;
-    } catch (error) {
-      if (isWriteConflict(error)) return "unchanged" as const;
-      throw error;
-    }
+        .send(),
+    );
   }
 
   const onlyToBook = { attr: "state", eq: "toBook" } as const;
@@ -235,8 +240,8 @@ export function createBookings(table: AppTable) {
         .entities(entity)
         .query({
           index: "due",
-          partition: `DUE#${connectionId}`,
-          range: { lt: String(now + 1).padStart(16, "0") },
+          partition: getDuePartition(connectionId),
+          range: { lt: formatDueSortKey(now + 1) },
         })
         .options({ limit })
         .send();

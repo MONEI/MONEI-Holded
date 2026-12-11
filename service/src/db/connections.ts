@@ -19,21 +19,41 @@ import {
   UpdateItemCommand,
   UpdateTransaction,
 } from "dynamodb-toolbox";
-import { isWriteConflict } from "./conflicts.ts";
+import { isWriteConflict, writeUnlessConflict } from "./conflicts.ts";
+import { z } from "zod";
 import type { AppTable } from "./table.ts";
+
+/** Connection ids are random UUIDs (`create`). */
+export const connectionIdSchema = z.uuid();
 
 export const modes = ["test", "live"] as const;
 export type Mode = (typeof modes)[number];
 
+const webhookHealthStates = ["ok", "disabled", "missing"] as const;
+const holdedKeyHealthStates = ["ok", "invalid"] as const;
+
 export type Health = {
-  webhook: "ok" | "disabled" | "missing";
+  webhook: (typeof webhookHealthStates)[number];
   disabledAt?: number;
-  holdedKey: "ok" | "invalid";
+  holdedKey: (typeof holdedKeyHealthStates)[number];
   checkedAt: number;
 };
 
+const day = 24 * 60 * 60_000;
+// How long `purgeBatch` waits after a disconnect. MONEI payments expire after 7 days, so 30 days
+// covers every late payment; a connection with unbooked rows waits up to 90, which bounds key storage.
+export const RETENTION_MS = 30 * day;
+export const MAX_RETENTION_MS = 90 * day;
+
+// DynamoDB BatchWriteItem takes at most 25 requests.
+const BATCH_WRITE_LIMIT = 25;
+
 export function getConnectionPartition(connectionId: string) {
   return `CONN#${connectionId}`;
+}
+
+function getAccountPartition(moneiAccountId: string) {
+  return `ACCT#${moneiAccountId}`;
 }
 
 function getConnectionKey(connectionId: string) {
@@ -41,7 +61,7 @@ function getConnectionKey(connectionId: string) {
 }
 
 function getGuardKey(moneiAccountId: string) {
-  return { PK: `ACCT#${moneiAccountId}`, SK: "CONN" };
+  return { PK: getAccountPartition(moneiAccountId), SK: "CONN" };
 }
 
 const previousPrefix = "PREV#";
@@ -49,7 +69,7 @@ const previousPrefix = "PREV#";
 // Kept next to the guard, which the disconnect deletes: lists an account's earlier connections
 // without reading every connection.
 function getPreviousKey(moneiAccountId: string, connectionId: string) {
-  return { PK: `ACCT#${moneiAccountId}`, SK: `${previousPrefix}${connectionId}` };
+  return { PK: getAccountPartition(moneiAccountId), SK: `${previousPrefix}${connectionId}` };
 }
 
 const activeConnection = {
@@ -85,9 +105,9 @@ export function createConnections(table: AppTable) {
       webhookSecret: string().optional(),
       treasuryId: string().optional(),
       health: map({
-        webhook: string().enum("ok", "disabled", "missing"),
+        webhook: string().enum(...webhookHealthStates),
         disabledAt: number().optional(),
-        holdedKey: string().enum("ok", "invalid"),
+        holdedKey: string().enum(...holdedKeyHealthStates),
         checkedAt: number(),
       }),
       disconnectedAt: number().optional(),
@@ -137,7 +157,7 @@ export function createConnections(table: AppTable) {
       const { Items = [] } = await table
         .build(QueryCommand)
         .entities(previous)
-        .query({ partition: `ACCT#${moneiAccountId}`, range: { beginsWith: previousPrefix } })
+        .query({ partition: getAccountPartition(moneiAccountId), range: { beginsWith: previousPrefix } })
         .options({ consistent: true, maxPages: Infinity })
         .send();
       const connections = await Promise.all(Items.map(({ connectionId }) => get(connectionId)));
@@ -201,8 +221,8 @@ export function createConnections(table: AppTable) {
       },
     ) {
       const { webhook, ...keys } = fields;
-      try {
-        await entity
+      return writeUnlessConflict(() =>
+        entity
           .build(UpdateItemCommand)
           .item({
             ...getConnectionKey(connectionId),
@@ -216,36 +236,28 @@ export function createConnections(table: AppTable) {
             }),
           })
           .options({ condition: activeConnection })
-          .send();
-        return "written" as const;
-      } catch (error) {
-        if (isWriteConflict(error)) return "unchanged" as const;
-        throw error;
-      }
+          .send(),
+      );
     },
     /**
      * Writes only while the stored Holded key is still `holdedKey` (the ciphertext the check
      * used), so a late answer for a replaced key cannot mark the new key invalid.
      */
     async setHealth(connectionId: string, holdedKey: string, health: Partial<Health>) {
-      try {
-        await entity
+      return writeUnlessConflict(() =>
+        entity
           .build(UpdateItemCommand)
           .item({ ...getConnectionKey(connectionId), health: buildHealthUpdate(health) })
           .options({ condition: { attr: "holdedKey", eq: holdedKey } })
-          .send();
-        return "written" as const;
-      } catch (error) {
-        if (isWriteConflict(error)) return "unchanged" as const;
-        throw error;
-      }
+          .send(),
+      );
     },
     /** Frees the MONEI account for a new connection at once; the old one keeps its rows. */
     async disconnect(connectionId: string) {
       const connection = await get(connectionId);
       if (!connection || connection.disconnectedAt !== undefined) return "unchanged" as const;
-      try {
-        await executeTransactWrite(
+      return writeUnlessConflict(() =>
+        executeTransactWrite(
           entity
             .build(UpdateTransaction)
             .item({ ...getConnectionKey(connectionId), disconnectedAt: Date.now() })
@@ -257,12 +269,8 @@ export function createConnections(table: AppTable) {
           previous
             .build(PutTransaction)
             .item({ ...getPreviousKey(connection.moneiAccountId, connectionId), connectionId }),
-        );
-        return "written" as const;
-      } catch (error) {
-        if (isWriteConflict(error)) return "unchanged" as const;
-        throw error;
-      }
+        ),
+      );
     },
     /**
      * Deletes up to `limit` items of a disconnected connection, the `CONN` item only once
@@ -288,8 +296,8 @@ export function createConnections(table: AppTable) {
       const keys = Items.filter(({ SK }) => SK !== "CONN")
         .slice(0, limit)
         .map(({ PK, SK }) => ({ PK: String(PK), SK: String(SK) }));
-      const chunks = Array.from({ length: Math.ceil(keys.length / 25) }, (_, index) =>
-        keys.slice(index * 25, index * 25 + 25),
+      const chunks = Array.from({ length: Math.ceil(keys.length / BATCH_WRITE_LIMIT) }, (_, index) =>
+        keys.slice(index * BATCH_WRITE_LIMIT, (index + 1) * BATCH_WRITE_LIMIT),
       );
       const results = await Promise.all(
         chunks.map((chunk) =>
@@ -318,3 +326,5 @@ export function createConnections(table: AppTable) {
     },
   };
 }
+
+export type Connection = NonNullable<Awaited<ReturnType<ReturnType<typeof createConnections>["get"]>>>;

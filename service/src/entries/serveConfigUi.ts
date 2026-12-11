@@ -1,5 +1,6 @@
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { readBasePath } from "../env.ts";
 
 const dist = new URL("../../ui/dist/", import.meta.url);
 const contentTypes = {
@@ -20,7 +21,7 @@ const policy = [
 ].join("; ");
 
 export function serveConfigUi(publicBaseUrl: string) {
-  const root = new URL(publicBaseUrl).pathname.replace(/\/$/, "");
+  const root = readBasePath(publicBaseUrl);
   return async (request: Request) => {
     if (request.method !== "GET" && request.method !== "HEAD") return;
     const url = new URL(request.url);

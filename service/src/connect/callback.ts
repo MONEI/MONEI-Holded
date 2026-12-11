@@ -4,6 +4,7 @@ import { log } from "../log.ts";
 import { readCookie } from "../session.ts";
 import { renderConnectPage } from "./page.ts";
 import {
+  buildNonceClearCookie,
   completeConnect,
   type ConnectOutcome,
   connectState,
@@ -25,8 +26,7 @@ export async function receiveConnectCallback(request: Request, ctx: AppContext) 
   const state = connectState.safeParse(params.get("state")).data;
   if (!state) return render({ state: "refused", status: 400, messages: ["This Connect link is invalid."] });
 
-  const cookie = getNonceCookieName(state);
-  const nonce = readCookie(request.headers.get("cookie"), cookie);
+  const nonce = readCookie(request.headers.get("cookie"), getNonceCookieName(state));
   if (!nonce || !connectState.safeParse(nonce).success) {
     return render({
       state: "refused",
@@ -66,7 +66,7 @@ export async function receiveConnectCallback(request: Request, ctx: AppContext) 
   }
 
   const response = render(outcome);
-  response.headers.append("set-cookie", `${cookie}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`);
+  response.headers.append("set-cookie", buildNonceClearCookie(state));
   if (outcome.connectionId) {
     response.headers.append("set-cookie", await ctx.sessions.createSessionCookie(outcome.connectionId));
   }

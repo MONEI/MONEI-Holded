@@ -69,3 +69,5 @@ export function createConnectStates(table: AppTable) {
     },
   };
 }
+
+export type ConnectAttempt = NonNullable<Awaited<ReturnType<ReturnType<typeof createConnectStates>["consume"]>>>;

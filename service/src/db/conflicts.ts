@@ -16,3 +16,14 @@ function isTransactionConflict(error: unknown) {
     error.CancellationReasons?.some(({ Code }) => Code === "TransactionConflict") === true
   );
 }
+
+/** Runs a conditional write; a failed condition or a conflicting transaction is "unchanged". */
+export async function writeUnlessConflict(send: () => Promise<unknown>) {
+  try {
+    await send();
+    return "written" as const;
+  } catch (error) {
+    if (isWriteConflict(error)) return "unchanged" as const;
+    throw error;
+  }
+}

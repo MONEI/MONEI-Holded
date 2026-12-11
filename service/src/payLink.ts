@@ -6,6 +6,10 @@ export type PayTarget = { connectionId: string; invoiceId: string };
 
 const payTarget = z.object({ connectionId: z.string().min(1), invoiceId: z.string().min(1) });
 
+export function buildPayUrl(publicBaseUrl: string, token: string) {
+  return `${publicBaseUrl}/api/pay/${token}`;
+}
+
 // Pay tokens never expire: the amount is read live, and the merchant may send a link weeks later.
 export function createPayLinks(secrets: ReturnType<typeof createSecrets>) {
   return {

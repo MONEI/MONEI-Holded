@@ -1,10 +1,10 @@
 import { z } from "zod";
+import type { Connection } from "../db/connections.ts";
 import { listOurWebhooks, readKeyRefusal } from "../connection/holdedChecks.ts";
 import { fail, failUpstream, readBody, respondNoContent } from "../http/respond.ts";
 import { verifyMoneiKey } from "../monei/credentials.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
 
-export type Connection = NonNullable<Awaited<ReturnType<AppContext["connections"]["get"]>>>;
 type SessionHandler = (
   request: Request,
   ctx: AppContext,

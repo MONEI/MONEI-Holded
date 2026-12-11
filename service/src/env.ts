@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { encryptionKeyPattern } from "./crypto/secrets.ts";
 
 const httpUrl = z.url({ protocol: /^https?$/ }).refine((value) => {
   const url = URL.parse(value);
@@ -18,7 +19,7 @@ const schema = z
   })
   .superRefine((env, ctx) => {
     if (env.STAGE === "local") {
-      if (!env.ENCRYPTION_KEY || !/^[\w-]{43}$/.test(env.ENCRYPTION_KEY)) {
+      if (!env.ENCRYPTION_KEY || !encryptionKeyPattern.test(env.ENCRYPTION_KEY)) {
         ctx.addIssue({
           code: "custom",
           path: ["ENCRYPTION_KEY"],
@@ -41,6 +42,11 @@ const schema = z
   .transform((env) => ({ ...env, HOLDED_API_URL: env.HOLDED_API_URL ?? "https://api.holded.com" }));
 
 export type Env = z.output<typeof schema>;
+
+/** The path of `PUBLIC_BASE_URL` with no trailing slash; empty for an origin. */
+export function readBasePath(publicBaseUrl: string) {
+  return new URL(publicBaseUrl).pathname.replace(/\/$/, "");
+}
 
 export function readEnv(source: NodeJS.ProcessEnv = process.env): Env {
   return schema.parse(source);

@@ -5,6 +5,8 @@ import type { Env } from "../env.ts";
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const algorithm = "aes-256-gcm";
+/** A base64url-encoded 32-byte key. */
+export const encryptionKeyPattern = /^[A-Za-z0-9_-]{43}$/;
 
 // Keep one provider for the life of the app so it can share a single runtime SSM read.
 export function createSecrets(env: Env) {
@@ -23,7 +25,7 @@ export function createSecrets(env: Env) {
         ).Parameter?.Value
       : env.ENCRYPTION_KEY;
 
-    if (!encoded || !/^[A-Za-z0-9_-]{43}$/.test(encoded)) {
+    if (!encoded || !encryptionKeyPattern.test(encoded)) {
       throw new Error("Invalid encryption key configuration");
     }
     return Buffer.from(encoded, "base64url");

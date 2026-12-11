@@ -1,15 +1,12 @@
 import { z } from "zod";
 import type { HoldedInvoice } from "../holded/schemas.ts";
-import { HoldedError } from "../holded/schemas.ts";
+import { HoldedError, isHoldedNotFound, isHoldedTransient } from "../holded/schemas.ts";
 import { verifiesHoldedSignature } from "../holded/signature.ts";
 import { log } from "../log.ts";
-import { createMoneiClient } from "../monei/client.ts";
 import { MoneiAuthError } from "../monei/errors.ts";
 import { isFinishedUnpaid, isPayableAt } from "../pay/decide.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
-import type { Connection } from "./session.ts";
-
-const connectionIdSchema = z.uuid();
+import { type Connection, connectionIdSchema } from "../db/connections.ts";
 
 const eventBody = z.object({
   id: z.string().regex(/^[a-f0-9]{24}$/),
@@ -84,44 +81,44 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
   await ctx.invoices.dropHoldedRead(connectionId, invoiceId);
   const paymentId = row.paymentId;
 
-  let lock: Awaited<ReturnType<AppContext["locks"]["take"]>>;
   try {
     const deadline = createRequestDeadline();
-    const monei = createMoneiClient(await ctx.secrets.decrypt(connection.moneiKey), deadline);
+    const monei = await ctx.openMoneiFor(connection, deadline);
     const payment = paymentId ? await monei.getPayment(paymentId) : undefined;
     // Checked before the lock: the update our own booking fires arrives while the booking holds it.
     if (payment && payment.status !== "PENDING" && !isFinishedUnpaid(payment.status)) return respondOk();
     // A payment that moves on after the MONEI read is safe: MONEI refuses to cancel it.
-    lock = await ctx.locks.take(connectionId, invoiceId);
-    if (!lock) return respondRetryLater();
-    // A pay POST that finished before the lock set another payment from an older invoice read.
-    const locked = await ctx.invoices.get(connectionId, invoiceId);
-    if (locked?.paymentId !== paymentId) return respondRetryLater();
-    if (payment?.status !== "PENDING" || !paymentId) return respondOk();
+    const outcome = await ctx.locks.runWithLock(connectionId, invoiceId, async () => {
+      // A pay POST that finished before the lock set another payment from an older invoice read.
+      const locked = await ctx.invoices.get(connectionId, invoiceId);
+      if (locked?.paymentId !== paymentId) return respondRetryLater();
+      if (payment?.status !== "PENDING" || !paymentId) return respondOk();
 
-    let invoice: HoldedInvoice | undefined;
-    try {
-      invoice = await ctx.openHolded(await ctx.secrets.decrypt(connection.holdedKey), deadline).getInvoice(invoiceId);
-    } catch (error) {
-      if (!(error instanceof HoldedError)) throw error;
-      if (error.kind === "retryable" || error.kind === "monthLimit") {
-        log("warning", "holded_webhook_reread_failed", { ...ids, paymentId }, error);
-        return respondRetryLater();
+      let invoice: HoldedInvoice | undefined;
+      try {
+        invoice = await (await ctx.openHoldedFor(connection, deadline)).getInvoice(invoiceId);
+      } catch (error) {
+        if (!(error instanceof HoldedError)) throw error;
+        if (isHoldedTransient(error)) {
+          log("warning", "holded_webhook_reread_failed", { ...ids, paymentId }, error);
+          return respondRetryLater();
+        }
+        if (!isHoldedNotFound(error)) {
+          log("error", "holded_webhook_reread_failed", { ...ids, paymentId }, error);
+          return respondOk();
+        }
       }
-      if (error.status !== 404) {
-        log("error", "holded_webhook_reread_failed", { ...ids, paymentId }, error);
-        return respondOk();
+      if (invoice) {
+        await ctx.invoices.setHoldedRead(connectionId, invoiceId, { invoice, seenChanges: locked?.holdedChanges });
+        if (isPayableAt(invoice, payment.amount)) return respondOk();
       }
-    }
-    if (invoice) {
-      await ctx.invoices.setHoldedRead(connectionId, invoiceId, { invoice, seenChanges: locked?.holdedChanges });
-      if (isPayableAt(invoice, payment.amount)) return respondOk();
-    }
 
-    const result = await monei.cancelPayment(paymentId);
-    // A refused cancel means the buyer is confirming the old amount now; leave it.
-    if ("refused" in result) log("info", "stale_payment_cancel_refused", { ...ids, paymentId });
-    return respondOk();
+      const result = await monei.cancelPayment(paymentId);
+      // A refused cancel means the buyer is confirming the old amount now; leave it.
+      if ("refused" in result) log("info", "stale_payment_cancel_refused", { ...ids, paymentId });
+      return respondOk();
+    });
+    return outcome === "held" ? respondRetryLater() : outcome.value;
   } catch (error) {
     if (error instanceof MoneiAuthError) {
       log("critical", "stale_payment_check_failed", { ...ids, paymentId }, error);
@@ -129,7 +126,5 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
     }
     log("error", "stale_payment_check_failed", { ...ids, paymentId }, error);
     return respondRetryLater();
-  } finally {
-    await lock?.release();
   }
 }

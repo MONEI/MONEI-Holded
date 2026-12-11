@@ -2,15 +2,11 @@ import { bookPayment } from "../booking/book.ts";
 import { checkWebhookHealth } from "../connection/health.ts";
 import { log } from "../log.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
-import type { Connection } from "./session.ts";
+import { type Connection, MAX_RETENTION_MS, RETENTION_MS } from "../db/connections.ts";
 
-const day = 24 * 60 * 60_000;
 // 80 bookings per hour per connection, far above expected volume, inside the Lambda deadline.
 const DUE_ROWS_PER_CONNECTION = 20;
-const HEALTH_CHECK_INTERVAL_MS = day;
-// MONEI payments expire after 7 days, so 30 days covers every late payment; 90 bounds key storage.
-const RETENTION_MS = 30 * day;
-export const MAX_RETENTION_MS = 90 * day;
+const HEALTH_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
 const PURGE_BATCH = 500;
 
 /**
@@ -38,7 +34,7 @@ async function sweepConnection(ctx: AppContext, connection: Connection, now: num
 
   if (connection.disconnectedAt === undefined) {
     if (connection.health.checkedAt > now - HEALTH_CHECK_INTERVAL_MS) return;
-    const holded = ctx.openHolded(await ctx.secrets.decrypt(connection.holdedKey), createRequestDeadline());
+    const holded = await ctx.openHoldedFor(connection, createRequestDeadline());
     await checkWebhookHealth(connection, holded, ctx);
     return;
   }
@@ -57,15 +53,11 @@ async function bookDueRows(ctx: AppContext, connection: Connection, now: number)
   const { connectionId } = connection;
   for (const { paymentId, invoiceId } of await ctx.bookings.listDue(connectionId, now, DUE_ROWS_PER_CONNECTION)) {
     try {
-      const lock = await ctx.locks.take(connectionId, invoiceId);
-      // A callback or a pay request is booking this invoice now.
-      if (!lock) continue;
-      try {
-        // One request deadline per row: it stays inside the 30 s lock lease.
-        await bookPayment(ctx, { connection, paymentId, deadline: createRequestDeadline() });
-      } finally {
-        await lock.release();
-      }
+      // A held lock: a callback or a pay request is booking this invoice now.
+      await ctx.locks.runWithLock(connectionId, invoiceId, () =>
+        // One request deadline per row: it stays inside the lock lease (LOCK_LEASE_SECONDS in db/locks.ts).
+        bookPayment(ctx, { connection, paymentId, deadline: createRequestDeadline() }),
+      );
     } catch (error) {
       log("critical", "sweep_booking_failed", { connectionId, paymentId, invoiceId }, error);
     }

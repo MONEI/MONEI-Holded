@@ -1,8 +1,8 @@
 import type { Health } from "../db/connections.ts";
 import type { AppContext } from "../handlers/context.ts";
-import type { Connection } from "../handlers/session.ts";
+import type { Connection } from "../db/connections.ts";
 import type { HoldedClient } from "../holded/client.ts";
-import { HoldedError } from "../holded/schemas.ts";
+import { HoldedError, holdedUnavailableMessage, isHoldedNotFound, isHoldedTransient } from "../holded/schemas.ts";
 import { log } from "../log.ts";
 import { buildWebhookUrl, clearStaleWebhooks, readKeyRefusal } from "./holdedChecks.ts";
 
@@ -14,9 +14,7 @@ function describeWebhookFailure(error: unknown) {
       return `Another Holded integration already receives "${error.event}".`;
     }
     if (error.status === 422) return "Holded refused the webhook address.";
-    if (error.kind === "retryable" || error.kind === "monthLimit") {
-      return "Holded is not available right now. Try again later.";
-    }
+    if (isHoldedTransient(error)) return holdedUnavailableMessage;
   }
   return readKeyRefusal(error) ?? "Could not create the Holded webhook.";
 }
@@ -40,7 +38,7 @@ export async function checkWebhookHealth(
   try {
     webhook = await holded.getWebhook(webhookId);
   } catch (error) {
-    if (error instanceof HoldedError && error.status === 404) return setHealth({ webhook: "missing", holdedKey: "ok" });
+    if (isHoldedNotFound(error)) return setHealth({ webhook: "missing", holdedKey: "ok" });
     // ⚠️ A revoked real key was never tried (Task 9); a made-up key gets 401.
     if (error instanceof HoldedError && error.kind === "unauthorized") return setHealth({ holdedKey: "invalid" });
     log("warning", "webhook_health_check_failed", { connectionId }, error);

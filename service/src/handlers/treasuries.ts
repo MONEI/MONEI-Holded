@@ -1,9 +1,9 @@
 import { failUpstream, respondJson } from "../http/respond.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
-import type { Connection } from "./session.ts";
+import type { Connection } from "../db/connections.ts";
 
 export async function readTreasuries(_request: Request, ctx: AppContext, connection: Connection) {
-  const holded = ctx.openHolded(await ctx.secrets.decrypt(connection.holdedKey), createRequestDeadline());
+  const holded = await ctx.openHoldedFor(connection, createRequestDeadline());
   try {
     return respondJson({ treasuries: await holded.listTreasuries() });
   } catch (error) {
