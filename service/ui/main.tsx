@@ -42,7 +42,7 @@ class ApiError extends Error {
 const apiBase = new URL("api/", window.location.href);
 const euros = new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" });
 const revokeHint =
-  'The connector uses the MONEI API key of this connection to record late payments for 30 days. After that, revoke it in MONEI (Settings → API Access, the "Holded" key).';
+  'The connector uses the MONEI API key of this connection to record payments for 30 days, or while "Previous connection" shows a payment (90 days at most). After that, revoke it in MONEI (Settings → API Access, the "Holded" key).';
 
 async function request(path: string, { method = "GET", body }: { method?: string; body?: unknown } = {}) {
   const response = await fetch(new URL(path, apiBase), {
@@ -243,7 +243,7 @@ function Warnings({ connection, busy, onRecreate }: { connection: ConnectionView
   }
   if (health.webhook === "changed") {
     warnings.push(
-      "The address or the events of the Holded webhook were changed in Holded. Invoices approved since then may have no pay link. The connector sets the webhook back once a day.",
+      "The address or the events of the Holded webhook were changed in Holded. Invoices approved since then may have no pay link. The connector tries to set the webhook back once a day. If this warning stays, remove the invoice events from any other Holded integration.",
     );
   }
   if (health.webhook === "missing") {

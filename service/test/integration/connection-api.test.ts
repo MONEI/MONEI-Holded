@@ -80,12 +80,10 @@ describe("manual connect", () => {
     expect(await response.json()).toEqual({ error: "Use a MONEI API key that starts with pk_test_ or pk_live_." });
   });
 
-  // The write probes are the only checks of the write scopes; the read probes cannot catch their loss.
+  // The write probe is the only check of the write scope; the read probes cannot catch its loss.
   it.each([
     ["a read", "invoice", "error-missing-read-scope.json", "sales:invoices.read"],
     ["the write", "payment", "error-missing-write-scope.json", "sales:invoices.write"],
-    // A key that only reads webhooks still lists ours, but cannot recreate or delete it.
-    ["the webhook write", "webhookWrite", "error-missing-webhooks-write-scope.spec.json", "developers:webhooks.write"],
   ] as const)("refuses a Holded key that fails %s probe, naming the scope", async (_case, probe, fixture, scope) => {
     mockAllowed(`acct-${randomUUID()}`);
     mockProbes(holded(holdedKey), { probe, fixture });
@@ -225,6 +223,24 @@ describe("PUT /api/connection", () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "This MONEI API key belongs to another MONEI account." });
     expect(await secrets.decrypt((await connections.get(connectionId))?.moneiKey ?? "")).toBe("pk_test_old");
+  });
+
+  // A key that only reads webhooks still sees ours, but cannot re-enable, recreate or delete it.
+  it("refuses a replacement Holded key that may not write webhooks", async () => {
+    const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000a5", secret: "whsec_w" } });
+    mockProbes(holded("holded-webhooks-read-key"), {
+      probe: "webhookWrite",
+      fixture: "error-missing-webhooks-write-scope.spec.json",
+    });
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { holdedKey: "holded-webhooks-read-key" },
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "The Holded API key needs the developers:webhooks.write permission." });
+    expect(await secrets.decrypt((await connections.get(connectionId))?.holdedKey ?? "")).toBe("holded-seeded-key");
   });
 
   it("refuses a Holded key that sees neither our webhook nor our newest invoice", async () => {
