@@ -1,0 +1,12 @@
+{
+  "headers": {
+    "content-type": "application/json",
+    "x-holded-webhook-account-id": "6b1ab78c20e0044f920b9841",
+    "x-holded-webhook-date": "2026-12-10T17:29:10Z",
+    "x-holded-webhook-event": "payment.delete",
+    "x-holded-webhook-id": "6b1ae04e19f5b836f2041ec1",
+    "x-holded-webhook-signature": "sha256=fbab9fdbde05c76318f15c23feb2fd243e9c51604e4f684e77048e1806e8108b",
+    "x-holded-webhook-version": "v1"
+  },
+  "body": "{\"id\":\"6b1ae1548510dab7c30a1f08\"}"
+}

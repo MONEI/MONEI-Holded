@@ -1,0 +1,9 @@
+{
+  "status": 401,
+  "body": {
+    "type": "https://api.holded.com/problems/unauthorized",
+    "title": "Unauthorized",
+    "status": 401,
+    "detail": "Invalid API token format."
+  }
+}

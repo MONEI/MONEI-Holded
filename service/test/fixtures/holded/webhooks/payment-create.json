@@ -1,0 +1,12 @@
+{
+  "headers": {
+    "content-type": "application/json",
+    "x-holded-webhook-account-id": "6b1ab78c20e0044f920b9841",
+    "x-holded-webhook-date": "2026-12-10T17:28:28Z",
+    "x-holded-webhook-event": "payment.create",
+    "x-holded-webhook-id": "6b1ae04e19f5b836f2041ec1",
+    "x-holded-webhook-signature": "sha256=393b661da420d483119f002beb3d7fb4ca0b2d120a4ad1de86060f77dbc19727",
+    "x-holded-webhook-version": "v1"
+  },
+  "body": "{\"id\":\"6b1ae13c06d13f792b0b37fb\",\"description\":\"Factura SPK-2026-001 \",\"amount\":\"234.56\",\"contactId\":\"6b1ae0728ac4976d5d01e0f4\",\"contactName\":\"Spike Contact\",\"date\":\"2026-12-09T23:00:00+00:00\",\"status\":\"paid\",\"bankingAccountId\":null,\"reconciliationStatus\":\"pending\"}"
+}

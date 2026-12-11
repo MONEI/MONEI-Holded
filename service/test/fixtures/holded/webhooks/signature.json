@@ -1,0 +1,14 @@
+{
+  "headers": {
+    "content-type": "application/json",
+    "x-holded-webhook-account-id": "6b1ab78c20e0044f920b9841",
+    "x-holded-webhook-date": "2026-12-10T17:27:28Z",
+    "x-holded-webhook-event": "invoice.approve",
+    "x-holded-webhook-id": "6b1ae04e19f5b836f2041ec1",
+    "x-holded-webhook-signature": "sha256=192d30c2d9c9ea1c48799ccc610380b1678dbe076cde2c8f48743ecf86ba4c43",
+    "x-holded-webhook-version": "v1"
+  },
+  "body": "{\"id\":\"6b1ae08e8f2124474a0fda3b\",\"type\":\"invoice\",\"documentNumber\":\"SPK-2026-001\",\"date\":\"2026-12-10T00:00:00+01:00\",\"dueDate\":null,\"contactId\":\"6b1ae0728ac4976d5d01e0f4\",\"contactName\":null,\"total\":\"1234.56\",\"subtotal\":\"1234.56\",\"isDraft\":false,\"status\":null,\"language\":null,\"description\":null,\"notes\":null,\"numberLineId\":null,\"currency\":null,\"currencyChange\":null,\"discount\":null,\"tax\":null,\"paymentMethod\":null,\"paymentsTotal\":null,\"paymentsPending\":null,\"warehouseId\":null,\"marketplace\":null,\"trackingKey\":null,\"trackingName\":null,\"trackingNumber\":null,\"accountingDate\":null,\"approvedAt\":null,\"tags\":null,\"customFields\":null,\"lines\":null,\"payments\":null,\"comments\":null}",
+  "secret": "whsec_47744f33d697e2a2ad1c5a7fe5a58769c0fafe0c9cf528611b2a614f69cd58a2",
+  "_note": "Spike webhook 6b1ae04e19f5b836f2041ec1, deleted 2026-12-10; the secret is dead."
+}

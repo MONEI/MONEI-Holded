@@ -1,0 +1,31 @@
+{
+  "status": 200,
+  "body": {
+    "type": "automation_token",
+    "period": "2026-12",
+    "usage": 34,
+    "limit": 5000,
+    "count": 1,
+    "secondary_usages": {
+      "api_developers_usage_get_1": 2,
+      "api_sales_invoices_list_1": 1,
+      "api_sales_invoices_create_payment_1": 4,
+      "api_accounting_banking_accounts_list_1": 1,
+      "api_sales_invoices_get_1": 6,
+      "api_developers_webhooks_post_1": 2,
+      "api_sales_numbering_series_create_1": 1,
+      "api_contacts_contacts_create_1": 1,
+      "api_sales_invoices_create_1": 3,
+      "api_sales_invoices_approve_1": 2,
+      "api_accounting_payments_delete_1": 3,
+      "api_sales_invoices_cancel_1": 2,
+      "api_sales_invoices_delete_1": 2,
+      "api_contacts_contacts_delete_1": 1,
+      "api_sales_numbering_series_delete_1": 1,
+      "api_developers_webhooks_delete_1": 2
+    },
+    "user_usages": {},
+    "next_plan": "freelancer_pro",
+    "next_limit": 500
+  }
+}

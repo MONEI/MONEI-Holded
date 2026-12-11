@@ -1,0 +1,9 @@
+{
+  "status": 422,
+  "body": {
+    "type": "https://api.holded.com/problems/unprocessable-entity",
+    "title": "Unprocessable entity",
+    "status": 422,
+    "detail": "Cannot delete document 6b1ae180e4b5de4de4028daa because it has already been approved or reported"
+  }
+}

@@ -1,0 +1,10 @@
+services:
+  app:
+    environment:
+      MONEI_CONNECT_URL: https://connect-broker.test
+    command:
+      - bash
+      - -o
+      - pipefail
+      - -c
+      - umask 077 && pnpm dev 2>&1 | tee -a e2e/.generated/app.log

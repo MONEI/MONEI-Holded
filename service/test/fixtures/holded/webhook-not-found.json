@@ -1,0 +1,9 @@
+{
+  "status": 404,
+  "body": {
+    "type": "https://api.holded.com/problems/not-found",
+    "title": "Not found",
+    "status": 404,
+    "detail": "Webhook with ID 6b1afc81015b19f36f0adc75 not found"
+  }
+}

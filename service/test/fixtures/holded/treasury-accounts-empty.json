@@ -1,0 +1,8 @@
+{
+  "status": 200,
+  "body": {
+    "items": [],
+    "cursor": null,
+    "has_more": false
+  }
+}

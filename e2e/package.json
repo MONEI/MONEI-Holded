@@ -1,0 +1,12 @@
+{
+  "name": "@monei/holded-e2e",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@monei-js/node-sdk": "3.10.0",
+    "fflate": "0.8.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.59.1"
+  }
+}

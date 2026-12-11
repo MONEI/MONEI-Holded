@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "body": {
+    "id": "6b1afc81015b19f36f0adc75",
+    "url": "https://example.com/api/webhooks/holded/conn_fixture",
+    "events": [
+      "invoice.approve",
+      "invoice.create",
+      "invoice.update",
+      "invoice.delete"
+    ],
+    "version": "v1",
+    "description": "",
+    "enabled": true,
+    "created_at": "2026-12-10T19:24:49+00:00",
+    "updated_at": null,
+    "secret": "<webhook secret, 70 characters>",
+    "disable": null
+  }
+}

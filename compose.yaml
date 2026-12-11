@@ -1,0 +1,80 @@
+services:
+  dynamodb-local:
+    image: amazon/dynamodb-local:3.3.2
+    profiles: [dev, e2e]
+    # Docker creates the named volume with root ownership.
+    user: "0"
+    command: ["-jar", "DynamoDBLocal.jar", "-dbPath", "./data", "-sharedDb", "-disableTelemetry"]
+    volumes:
+      - dynamodb-data:/home/dynamodblocal/data
+    healthcheck:
+      test: ["CMD", "curl", "--silent", "--output", "/dev/null", "http://127.0.0.1:8000"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Tests only, in memory as in CI: the disk-backed dev table stalls requests past the test
+  # timeout while the purge test writes 1,200 items.
+  dynamodb-test:
+    image: amazon/dynamodb-local:3.3.2
+    profiles: [dev]
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb", "-disableTelemetry"]
+    healthcheck:
+      test: ["CMD", "curl", "--silent", "--output", "/dev/null", "http://127.0.0.1:8000"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build:
+      context: .
+      target: workspace
+    profiles: [dev, e2e]
+    command: ["pnpm", "dev"]
+    networks:
+      default:
+        aliases: [app.holded.test]
+    volumes:
+      - .:/workspace
+    environment:
+      STAGE: local
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://app.holded.test:3000}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      AWS_REGION: eu-west-1
+      DYNAMODB_ENDPOINT: http://dynamodb-local:8000
+    ports:
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    depends_on:
+      dynamodb-local:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/').catch(() => process.exit(1))"
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.7
+    profiles: [e2e]
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://app:3000"]
+
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.59.1-noble
+    profiles: [e2e]
+    init: true
+    shm_size: 1gb
+    working_dir: /workspace/e2e
+    command: ["node", "node_modules/@playwright/test/cli.js", "test"]
+    volumes:
+      - .:/workspace
+    environment:
+      CI: ${CI:-}
+      MONEI_TEST_API_KEY: ${MONEI_TEST_API_KEY:-}
+      HOLDED_E2E_API_KEY: ${HOLDED_E2E_API_KEY:-}
+
+volumes:
+  dynamodb-data:

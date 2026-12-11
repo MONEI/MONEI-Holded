@@ -1,0 +1,12 @@
+{
+  "headers": {
+    "content-type": "application/json",
+    "x-holded-webhook-account-id": "6b1ab78c20e0044f920b9841",
+    "x-holded-webhook-date": "2026-12-10T17:28:28Z",
+    "x-holded-webhook-event": "invoice.update",
+    "x-holded-webhook-id": "6b1ae04e19f5b836f2041ec1",
+    "x-holded-webhook-signature": "sha256=452bf3dfb0a85ebb3494df9951729251e11c5aefdf9ede87ef76188a8ae4794c",
+    "x-holded-webhook-version": "v1"
+  },
+  "body": "{\"id\":\"6b1ae08e8f2124474a0fda3b\",\"type\":\"invoice\",\"documentNumber\":\"SPK-2026-001\",\"date\":\"2026-12-09T23:00:00+00:00\",\"dueDate\":null,\"contactId\":\"6b1ae0728ac4976d5d01e0f4\",\"contactName\":\"Spike Contact\",\"total\":\"1234.56\",\"subtotal\":\"1234.56\",\"isDraft\":null,\"status\":\"partial\",\"language\":\"es\",\"description\":null,\"notes\":null,\"numberLineId\":null,\"currency\":\"EUR\",\"currencyChange\":1.0,\"discount\":\"0.00\",\"tax\":\"0.00\",\"paymentMethod\":null,\"paymentsTotal\":\"234.56\",\"paymentsPending\":\"1000.00\",\"warehouseId\":null,\"marketplace\":null,\"trackingKey\":null,\"trackingName\":null,\"trackingNumber\":null,\"accountingDate\":\"2026-12-09T23:00:00+00:00\",\"approvedAt\":\"2026-12-10T17:27:28+00:00\",\"tags\":[],\"customFields\":[],\"lines\":[{\"name\":\"Spike item\",\"description\":\"\",\"price\":1234.5599999999999,\"units\":1.0,\"discount\":0.0,\"taxes\":[],\"tags\":[],\"accountingAccount\":\"6b1ab78f20e0044f920b98fc\",\"weight\":null,\"barcode\":null,\"sku\":null,\"productId\":null,\"productSku\":null,\"type\":\"product\",\"lineId\":\"6b1ae08e8f2124474a0fda3c\",\"retention\":null}],\"payments\":[{\"paymentId\":\"6b1ae13c06d13f792b0b37fb\",\"amount\":\"234.56\",\"date\":\"2026-12-09T23:00:00+00:00\",\"paymentMethod\":null}],\"comments\":[]}"
+}
