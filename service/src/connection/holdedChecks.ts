@@ -1,7 +1,7 @@
 import { connectionIdSchema } from "../db/connections.ts";
 import type { AppContext } from "../handlers/context.ts";
 import type { HoldedClient } from "../holded/client.ts";
-import { HoldedError, isHoldedNotFound } from "../holded/schemas.ts";
+import { HoldedError, isHoldedNotFound, isHoldedTransient } from "../holded/schemas.ts";
 import { log } from "../log.ts";
 
 // A well-formed id that no Holded document has: a 404 proves the scope, and nothing is written.
@@ -31,6 +31,23 @@ export function readKeyRefusal(error: unknown) {
     return error.scope
       ? `The Holded API key needs the ${error.scope} permission.`
       : "The Holded API key lacks a required permission.";
+  }
+  return undefined;
+}
+
+/**
+ * Refuses a key that may not write webhooks: a session disconnects and recreates the webhook with
+ * the stored key, so a key that only reads webhooks must not get one. Spec only (never run): the
+ * scope is assumed to be checked before the id, as for the invoice payment probe. Only a refusal
+ * refuses, so an unproven answer to a missing id never locks every merchant out.
+ */
+export async function checkWebhookWrite(holded: HoldedClient): Promise<{ error: string } | undefined> {
+  try {
+    await holded.enableWebhook(MISSING_ID);
+  } catch (error) {
+    const refusal = readKeyRefusal(error);
+    if (refusal) return { error: refusal };
+    if (isHoldedTransient(error) || !(error instanceof HoldedError)) throw error;
   }
   return undefined;
 }
@@ -114,8 +131,9 @@ export async function checkHoldedKey(
   { excludeConnectionId }: { excludeConnectionId?: string } = {},
 ): Promise<{ error: string } | undefined> {
   // One parallel round: the treasury list must load, and each missing-id probe must answer 404.
-  const [[treasuryProbe], missingIdProbes] = await Promise.all([
+  const [[treasuryProbe], [webhookWriteProbe], missingIdProbes] = await Promise.all([
     Promise.allSettled([holded.listTreasuries()]),
+    Promise.allSettled([checkWebhookWrite(holded)]),
     Promise.allSettled([
       holded.getInvoice(MISSING_ID),
       holded.getContact(MISSING_ID),
@@ -131,6 +149,8 @@ export async function checkHoldedKey(
     if (probe.status === "fulfilled") return { error: "Holded gave an unexpected answer to the key check." };
     if (!isHoldedNotFound(probe.reason)) return refuseOrThrow(probe.reason);
   }
+  if (webhookWriteProbe.status === "rejected") throw webhookWriteProbe.reason;
+  if (webhookWriteProbe.value) return webhookWriteProbe.value;
 
   try {
     const result = await clearStaleWebhooks(holded, deps, { connectionId: excludeConnectionId });

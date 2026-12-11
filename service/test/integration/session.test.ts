@@ -5,6 +5,8 @@ import {
   holded,
   mockAllowed,
   mockWebhookList,
+  missingId,
+  mockWebhookWriteProbe,
   moneiApi,
   readFixture,
   useApiServer,
@@ -21,15 +23,32 @@ async function readSetCookieConnection(response: Response) {
 
 it("signs in with a Holded key whose webhook list holds ours", async () => {
   const { connectionId } = await seedConnection({ webhook: { id: "6b1b00000000000000000001", secret: "whsec_a" } });
-  mockWebhookList(holded(holdedKey), [
+  const scope = mockWebhookList(holded(holdedKey), [
     { id: "6b1b00000000000000000009", url: "https://other.example.com/hooks" },
     { id: "6b1b00000000000000000001", url: buildOurUrl(connectionId) },
   ]);
+  mockWebhookWriteProbe(scope);
 
   const response = await call("POST", "/api/session", { body: { holdedKey } });
 
   expect(response.status).toBe(204);
   expect(await readSetCookieConnection(response)).toBe(connectionId);
+});
+
+// The session disconnects and recreates the webhook with the stored key, which writes webhooks.
+it("refuses a Holded key that lists our webhook but may not write webhooks", async () => {
+  const { connectionId } = await seedConnection({ webhook: { id: "6b1b00000000000000000004", secret: "whsec_d" } });
+  const scope = mockWebhookList(holded("holded-read-only-key"), [
+    { id: "6b1b00000000000000000004", url: buildOurUrl(connectionId) },
+  ]);
+  const { status, body } = readFixture("error-missing-webhooks-write-scope.spec.json");
+  scope.post(`/api/v2/webhooks/${missingId}/enable`).reply(status, body);
+
+  const response = await call("POST", "/api/session", { body: { holdedKey: "holded-read-only-key" } });
+
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: "The Holded API key needs the developers:webhooks.write permission." });
+  expect(response.headers.get("set-cookie")).toBeNull();
 });
 
 it.each([

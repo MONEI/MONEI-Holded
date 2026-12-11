@@ -23,8 +23,13 @@ const fields: BookingFields = { invoiceId, amount: 12100, method: "card", paidAt
 
 type Listing = {
   invoices: { invoiceId: string; documentNumber: string; payUrl: string; booking?: { state: string } }[];
-  unbooked: { paymentId: string; state: string; holdedStatus?: number }[];
-  previous: { connectionId: string; disconnectedAt: number; purgeBy: number; bookings: { paymentId: string; state: string }[] }[];
+  unbooked: { paymentId: string; state: string; holdedStatus?: number; documentNumber?: string }[];
+  previous: {
+    connectionId: string;
+    disconnectedAt: number;
+    purgeBy: number;
+    bookings: { paymentId: string; state: string; documentNumber?: string }[];
+  }[];
 };
 
 async function list(connectionId: string) {
@@ -58,7 +63,8 @@ it("lists the latest approved invoice first, whatever its creation order", async
   expect(listing.invoices.map(({ documentNumber }) => documentNumber)).toEqual(["F-APPROVED-LATER", "F-CREATED-LATER"]);
 });
 
-it("lists a failed booking with its Holded status, on its invoice and among the unbooked", async () => {
+// The merchant records a refused payment by hand, so the unbooked rows name the invoice.
+it("lists a failed booking with its Holded status, on its invoice and among the unbooked with its number", async () => {
   const { connectionId } = await seedPaidInvoice();
   await invoices.setCurrentPayment(connectionId, invoiceId, paymentId);
   await bookings.markToBook(connectionId, paymentId, fields);
@@ -67,7 +73,9 @@ it("lists a failed booking with its Holded status, on its invoice and among the 
   const { listing } = await list(connectionId);
 
   expect(listing.invoices[0]?.booking).toMatchObject({ state: "failed" });
-  expect(listing.unbooked).toEqual([expect.objectContaining({ paymentId, state: "failed", holdedStatus: 422 })]);
+  expect(listing.unbooked).toEqual([
+    expect.objectContaining({ paymentId, state: "failed", holdedStatus: 422, documentNumber: "F-2026-001" }),
+  ]);
 });
 
 it("shows an earlier connection's failed booking under Previous connection, and its Retry books it", async () => {
@@ -85,7 +93,7 @@ it("shows an earlier connection's failed booking under Previous connection, and 
       disconnectedAt: now,
       // 90 days after the disconnect.
       purgeBy: Date.UTC(2027, 2, 10, 23, 40),
-      bookings: [expect.objectContaining({ paymentId, state: "failed" })],
+      bookings: [expect.objectContaining({ paymentId, state: "failed", documentNumber: "F-2026-001" })],
     },
   ]);
   const stored = await connections.get(earlier.connectionId);

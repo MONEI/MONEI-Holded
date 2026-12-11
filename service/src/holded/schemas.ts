@@ -130,6 +130,7 @@ export const webhookSchema = z
   .object({
     id: z.string(),
     url: z.string(),
+    events: z.array(z.string()),
     enabled: z.boolean(),
     disable: z.object({ at: z.string().nullish() }).nullish(),
   })
@@ -138,6 +139,7 @@ export const webhookSchema = z
     return {
       id: webhook.id,
       url: webhook.url,
+      events: webhook.events,
       enabled: webhook.enabled,
       disabledAt: Number.isNaN(disabledAt) ? undefined : disabledAt,
     };

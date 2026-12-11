@@ -36,16 +36,23 @@ export function holded(apiKey: string) {
   return nock(holdedApi, { reqheaders: { authorization: `Bearer ${apiKey}` } });
 }
 
-/** The four key probes; `failing` replaces one probe's reply with a fixture. */
+/** The webhook write probe of a key that may write webhooks. */
+export function mockWebhookWriteProbe(scope: nock.Scope) {
+  const { status, body } = readFixture("webhook-not-found.json");
+  return scope.post(`/api/v2/webhooks/${missingId}/enable`).reply(status, body);
+}
+
+/** The five key probes; `failing` replaces one probe's reply with a fixture. */
 export function mockProbes(
   scope: nock.Scope,
-  failing?: { probe: "treasuries" | "invoice" | "contact" | "payment"; fixture: string },
+  failing?: { probe: "treasuries" | "invoice" | "contact" | "payment" | "webhookWrite"; fixture: string },
 ) {
   const replies = {
     treasuries: readFixture("treasury-accounts.spec.json"),
     invoice: readFixture("invoice-not-found.json"),
     contact: readFixture("invoice-not-found.json"),
     payment: readFixture("invoice-payment-probe-not-found.json"),
+    webhookWrite: readFixture("webhook-not-found.json"),
   };
   if (failing) replies[failing.probe] = readFixture(failing.fixture);
   return scope
@@ -56,7 +63,9 @@ export function mockProbes(
     .get(`/api/v2/contacts/${missingId}`)
     .reply(replies.contact.status, replies.contact.body)
     .post(`/api/v2/invoices/${missingId}/payments`)
-    .reply(replies.payment.status, replies.payment.body);
+    .reply(replies.payment.status, replies.payment.body)
+    .post(`/api/v2/webhooks/${missingId}/enable`)
+    .reply(replies.webhookWrite.status, replies.webhookWrite.body);
 }
 
 export function buildWebhook(id: string, url: string) {

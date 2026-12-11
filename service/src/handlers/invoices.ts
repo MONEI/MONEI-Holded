@@ -19,6 +19,17 @@ function toBookingView(booking: Booking) {
   };
 }
 
+/** Unbooked bookings with their invoice number: the merchant may record them by hand in Holded. */
+async function listUnbookedViews(ctx: AppContext, connectionId: string) {
+  const unbooked = await ctx.bookings.listUnbooked(connectionId);
+  return Promise.all(
+    unbooked.map(async (booking) => ({
+      ...toBookingView(booking),
+      documentNumber: (await ctx.invoices.get(connectionId, booking.invoiceId))?.documentNumber,
+    })),
+  );
+}
+
 /**
  * The config page's lists, from our rows only (no MONEI or Holded call): recent invoices with
  * their pay link and the booking of their current payment, the unbooked bookings, and the
@@ -28,7 +39,7 @@ export async function listInvoices(_request: Request, ctx: AppContext, connectio
   const { connectionId } = connection;
   const [rows, unbooked, previous] = await Promise.all([
     ctx.invoices.listLatestApproved(connectionId, RECENT_INVOICES),
-    ctx.bookings.listUnbooked(connectionId),
+    listUnbookedViews(ctx, connectionId),
     listPreviousConnections(ctx, connection),
   ]);
   const invoices = await Promise.all(
@@ -46,7 +57,7 @@ export async function listInvoices(_request: Request, ctx: AppContext, connectio
       };
     }),
   );
-  return respondJson({ invoices, unbooked: unbooked.map(toBookingView), previous });
+  return respondJson({ invoices, unbooked, previous });
 }
 
 async function listPreviousConnections(ctx: AppContext, connection: Connection) {
@@ -57,7 +68,7 @@ async function listPreviousConnections(ctx: AppContext, connection: Connection) 
       disconnectedAt: other.disconnectedAt,
       // The latest purge date: one with unbooked rows is purged 90 days after the disconnect.
       purgeBy: (other.disconnectedAt ?? 0) + MAX_RETENTION_MS,
-      bookings: (await ctx.bookings.listUnbooked(other.connectionId)).map(toBookingView),
+      bookings: await listUnbookedViews(ctx, other.connectionId),
     })),
   );
   return views.filter(({ bookings }) => bookings.length > 0);

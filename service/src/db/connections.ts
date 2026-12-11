@@ -29,7 +29,7 @@ export const connectionIdSchema = z.uuid();
 export const modes = ["test", "live"] as const;
 export type Mode = (typeof modes)[number];
 
-const webhookHealthStates = ["ok", "disabled", "missing"] as const;
+const webhookHealthStates = ["ok", "disabled", "changed", "missing"] as const;
 const holdedKeyHealthStates = ["ok", "invalid"] as const;
 
 export type Health = {

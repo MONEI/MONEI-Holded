@@ -5,7 +5,7 @@ import type { BookingFields } from "../../src/db/bookings.ts";
 import { createLocks } from "../../src/db/locks.ts";
 import { createAppContext } from "../../src/handlers/context.ts";
 import { runSweep } from "../../src/handlers/sweep.ts";
-import { holded, moneiApi, readFixture, testEnv } from "./apiServer.ts";
+import { buildOurUrl, holded, moneiApi, readFixture, testEnv } from "./apiServer.ts";
 import {
   buildPayment,
   createdAt,
@@ -159,6 +159,11 @@ describe("due bookings", () => {
 });
 
 describe("daily health check", () => {
+  /** Holded's reply for the webhook as the connector created it for `connectionId`. */
+  function buildOurWebhook(connectionId: string) {
+    return { ...readFixture("webhook-get.json").body, url: buildOurUrl(connectionId) };
+  }
+
   /** An active connection with a webhook, last checked `age` ago. */
   async function seedChecked(age: number) {
     const { connectionId } = await seedConnection({ holdedKey: healthKey, webhook: { id: webhookId, secret: "whsec_health" } });
@@ -178,10 +183,9 @@ describe("daily health check", () => {
   it("enables a disabled webhook and keeps the time Holded disabled it", async () => {
     const connectionId = await seedChecked(day);
     // ⚠️ No real disabled webhook was captured: `disable` follows the spec example.
-    const { body } = readFixture("webhook-get.json");
     holded(healthKey)
       .get(`/api/v2/webhooks/${webhookId}`)
-      .reply(200, { ...body, enabled: false, disable: { at: "2026-12-09T08:00:00+00:00", reason: "Endpoint returning 5xx errors", by: null } });
+      .reply(200, { ...buildOurWebhook(connectionId), enabled: false, disable: { at: "2026-12-09T08:00:00+00:00", reason: "Endpoint returning 5xx errors", by: null } });
     const enable = holded(healthKey).post(`/api/v2/webhooks/${webhookId}/enable`).reply(200, {});
 
     await runSweep(ctx);
@@ -219,12 +223,31 @@ describe("daily health check", () => {
     const stored = await connections.get(connectionId);
     await connections.setHealth(connectionId, stored?.holdedKey ?? "", { webhook: "missing", holdedKey: "invalid" });
     await patchConnection(connectionId, { checkedAt: now - day });
-    const { body } = readFixture("webhook-get.json");
-    holded(healthKey).get(`/api/v2/webhooks/${webhookId}`).reply(200, body);
+    holded(healthKey).get(`/api/v2/webhooks/${webhookId}`).reply(200, buildOurWebhook(connectionId));
 
     await runSweep(ctx);
 
     expect((await connections.get(connectionId))?.health).toEqual({ webhook: "ok", holdedKey: "ok", checkedAt: now });
+  });
+
+  // Holded allows edits of a webhook: a lost invoice.approve or another address stops new pay links.
+  it.each([
+    ["address", { url: "https://hooks.example.com/other" }],
+    ["event list", { events: ["invoice.create", "invoice.update", "invoice.delete"] }],
+  ])("sets back a webhook whose %s was changed in Holded and says so", async (_case, change) => {
+    const connectionId = await seedChecked(day);
+    holded(healthKey).get(`/api/v2/webhooks/${webhookId}`).reply(200, { ...buildOurWebhook(connectionId), ...change });
+    const restore = holded(healthKey)
+      .put(`/api/v2/webhooks/${webhookId}`, {
+        url: `https://app.example.test/api/webhooks/holded/${connectionId}`,
+        events: ["invoice.approve", "invoice.create", "invoice.update", "invoice.delete"],
+      })
+      .reply(204);
+
+    await runSweep(ctx);
+
+    expect(restore.isDone()).toBe(true);
+    expect((await connections.get(connectionId))?.health).toEqual({ webhook: "changed", holdedKey: "ok", checkedAt: now });
   });
 
   it("checks a failing webhook only once a day", async () => {

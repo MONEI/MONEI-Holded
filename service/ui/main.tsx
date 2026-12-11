@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, SubmitEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
-type Health = { webhook: "ok" | "disabled" | "missing"; disabledAt?: number; holdedKey: "ok" | "invalid"; checkedAt: number };
+type Health = { webhook: "ok" | "disabled" | "changed" | "missing"; disabledAt?: number; holdedKey: "ok" | "invalid"; checkedAt: number };
 type ConnectionView = {
   connectionId: string;
   moneiAccountId: string;
@@ -20,6 +20,8 @@ type BookingView = {
   paidAt: number;
   holdedStatus?: number;
   waitingFor?: "holdedQuotaReset";
+  /** Only on unbooked bookings. */
+  documentNumber?: string;
 };
 type Listing = {
   invoices: { invoiceId: string; documentNumber: string; approvedAt: number; payUrl: string; booking?: BookingView }[];
@@ -40,7 +42,7 @@ class ApiError extends Error {
 const apiBase = new URL("api/", window.location.href);
 const euros = new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" });
 const revokeHint =
-  'Revoke the MONEI API key this connection used in MONEI (Settings → API Access, the "Holded" key) once nothing is left to record.';
+  'The connector uses the MONEI API key of this connection to record late payments for 30 days. After that, revoke it in MONEI (Settings → API Access, the "Holded" key).';
 
 async function request(path: string, { method = "GET", body }: { method?: string; body?: unknown } = {}) {
   const response = await fetch(new URL(path, apiBase), {
@@ -239,6 +241,11 @@ function Warnings({ connection, busy, onRecreate }: { connection: ConnectionView
       `Holded disabled the webhook on ${formatDate(health.disabledAt ?? health.checkedAt)}. Invoices approved since then have no pay link. The connector enables the webhook again once a day.`,
     );
   }
+  if (health.webhook === "changed") {
+    warnings.push(
+      "The address or the events of the Holded webhook were changed in Holded. Invoices approved since then may have no pay link. The connector sets the webhook back once a day.",
+    );
+  }
   if (health.webhook === "missing") {
     warnings.push(
       <span key="missing">
@@ -270,7 +277,9 @@ function BookingRows({
       {bookings.map((booking) => (
         <li className="row" key={booking.paymentId}>
           <span>
-            {euros.format(booking.amount / 100)} · paid {formatDate(booking.paidAt)} · {describeBooking(booking)}
+            {booking.documentNumber && <strong>{booking.documentNumber} · </strong>}
+            {euros.format(booking.amount / 100)} · paid {formatDate(booking.paidAt)} · MONEI payment {booking.paymentId} ·{" "}
+            {describeBooking(booking)}
           </span>
           {onRetry && booking.state === "failed" && (
             <button type="button" disabled={busy} onClick={() => onRetry(booking)}>
@@ -297,11 +306,17 @@ function SettingsPanel({
   onChanged: () => Promise<void>;
 }) {
   const [treasuries, setTreasuries] = useState<{ id: string; name: string }[]>();
+  // After a Holded key change, a late answer of the first load would list the old company's accounts.
+  const latestLoad = useRef(0);
 
   function loadTreasuries() {
+    const load = ++latestLoad.current;
+    const show = (list: { id: string; name: string }[]) => {
+      if (load === latestLoad.current) setTreasuries(list);
+    };
     return request("treasuries")
-      .then(async (response) => setTreasuries(((await response.json()) as { treasuries: { id: string; name: string }[] }).treasuries))
-      .catch(() => setTreasuries([]));
+      .then(async (response) => show(((await response.json()) as { treasuries: { id: string; name: string }[] }).treasuries))
+      .catch(() => show([]));
   }
 
   useEffect(() => {

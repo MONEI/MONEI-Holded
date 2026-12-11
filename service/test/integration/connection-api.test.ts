@@ -80,10 +80,12 @@ describe("manual connect", () => {
     expect(await response.json()).toEqual({ error: "Use a MONEI API key that starts with pk_test_ or pk_live_." });
   });
 
-  // The write probe is the only check of the write scope; the read probes cannot catch its loss.
+  // The write probes are the only checks of the write scopes; the read probes cannot catch their loss.
   it.each([
     ["a read", "invoice", "error-missing-read-scope.json", "sales:invoices.read"],
     ["the write", "payment", "error-missing-write-scope.json", "sales:invoices.write"],
+    // A key that only reads webhooks still lists ours, but cannot recreate or delete it.
+    ["the webhook write", "webhookWrite", "error-missing-webhooks-write-scope.spec.json", "developers:webhooks.write"],
   ] as const)("refuses a Holded key that fails %s probe, naming the scope", async (_case, probe, fixture, scope) => {
     mockAllowed(`acct-${randomUUID()}`);
     mockProbes(holded(holdedKey), { probe, fixture });

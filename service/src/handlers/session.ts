@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Connection } from "../db/connections.ts";
-import { listOurWebhooks, readKeyRefusal } from "../connection/holdedChecks.ts";
+import { checkWebhookWrite, listOurWebhooks, readKeyRefusal } from "../connection/holdedChecks.ts";
 import { fail, failUpstream, readBody, respondNoContent } from "../http/respond.ts";
 import { verifyMoneiKey } from "../monei/credentials.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
@@ -25,7 +25,10 @@ export function requireSession(handler: SessionHandler) {
   };
 }
 
-/** Only signs in: a Holded key finds the connection through our webhook, a MONEI key through its account. */
+/**
+ * Only signs in: a Holded key finds the connection through our webhook and must also write webhooks,
+ * a MONEI key finds it through its account.
+ */
 export async function signIn(request: Request, ctx: AppContext) {
   const input = await readBody(request, signInInput);
   if (!input) return fail(400, "Enter a Holded or a MONEI API key.");
@@ -34,15 +37,19 @@ export async function signIn(request: Request, ctx: AppContext) {
   let connectionId: string | undefined;
   try {
     if ("holdedKey" in input) {
+      const holded = ctx.openHolded(input.holdedKey, deadline);
       let ours;
       try {
-        ours = await listOurWebhooks(ctx.openHolded(input.holdedKey, deadline), ctx);
+        ours = await listOurWebhooks(holded, ctx);
       } catch (error) {
         const refusal = readKeyRefusal(error);
         if (!refusal) throw error;
         return fail(401, refusal);
       }
       connectionId = ours.find(({ isActive }) => isActive)?.connectionId;
+      // Probed only after a match, so a key of no connection costs one call.
+      const refusal = connectionId && (await checkWebhookWrite(holded));
+      if (refusal) return fail(401, refusal.error);
     } else {
       const verified = await verifyMoneiKey(input.moneiKey, deadline);
       if ("error" in verified) return fail(401, verified.error);

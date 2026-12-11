@@ -15,7 +15,7 @@ import {
 // Task 1 saw Holded calls of 4-15 s in one slow window; MONEI calls keep the default cap.
 const HOLDED_CALL_MS = 12_000;
 // Every change of an invoice's pending amount fires invoice.update (Task 1), so payment.* is not needed.
-const WEBHOOK_EVENTS = ["invoice.approve", "invoice.create", "invoice.update", "invoice.delete"];
+export const WEBHOOK_EVENTS = ["invoice.approve", "invoice.create", "invoice.update", "invoice.delete"];
 
 /** One client per request, so its calls share the request's deadline. */
 export function createHoldedClient({
@@ -112,6 +112,10 @@ export function createHoldedClient({
       requestParsed(webhookSchema, "GET", `/webhooks/${encodeURIComponent(webhookId)}`),
     createWebhook: (url: string) =>
       requestParsed(createdWebhookSchema, "POST", "/webhooks", { url, events: WEBHOOK_EVENTS }),
+    // Spec only (never run): 204 with no body; nothing says the secret changes.
+    async restoreWebhook(webhookId: string, url: string) {
+      await request("PUT", `/webhooks/${encodeURIComponent(webhookId)}`, { url, events: WEBHOOK_EVENTS });
+    },
     async enableWebhook(webhookId: string) {
       await request("POST", `/webhooks/${encodeURIComponent(webhookId)}/enable`);
     },

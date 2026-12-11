@@ -1,7 +1,7 @@
 import type { Health } from "../db/connections.ts";
 import type { AppContext } from "../handlers/context.ts";
 import type { Connection } from "../db/connections.ts";
-import type { HoldedClient } from "../holded/client.ts";
+import { type HoldedClient, WEBHOOK_EVENTS } from "../holded/client.ts";
 import { HoldedError, holdedUnavailableMessage, isHoldedNotFound, isHoldedTransient } from "../holded/schemas.ts";
 import { log } from "../log.ts";
 import { buildWebhookUrl, clearStaleWebhooks, readKeyRefusal } from "./holdedChecks.ts";
@@ -23,11 +23,13 @@ function describeWebhookFailure(error: unknown) {
  * The daily check of a connection's webhook and Holded key. Every write is conditional on the
  * key ciphertext this check used, so a late answer for a replaced key changes nothing. Every
  * outcome stamps `checkedAt`, so a failing check costs one Holded call a day, not one per sweep.
+ * Holded allows edits of a webhook's address and events, so a changed webhook is set back (an
+ * update, not a delete: after a change of the public base URL, each webhook moves to the new one).
  */
 export async function checkWebhookHealth(
   connection: Connection,
   holded: HoldedClient,
-  { connections }: Pick<AppContext, "connections">,
+  { connections, env }: Pick<AppContext, "connections" | "env">,
 ) {
   const { connectionId, holdedKey, webhookId } = connection;
   if (!webhookId) return;
@@ -44,7 +46,18 @@ export async function checkWebhookHealth(
     log("warning", "webhook_health_check_failed", { connectionId }, error);
     return setHealth({});
   }
-  if (webhook.enabled) return setHealth({ webhook: "ok", holdedKey: "ok" });
+
+  const url = buildWebhookUrl(env.PUBLIC_BASE_URL, connectionId);
+  const isChanged = webhook.url !== url || WEBHOOK_EVENTS.some((event) => !webhook.events.includes(event));
+  if (isChanged) {
+    try {
+      await holded.restoreWebhook(webhookId, url);
+    } catch (error) {
+      log("warning", "webhook_restore_failed", { connectionId }, error);
+    }
+  }
+  // Stays `changed` after the restore, as `disabled` does after the enable.
+  if (webhook.enabled) return setHealth({ webhook: isChanged ? "changed" : "ok", holdedKey: "ok" });
 
   // Stays `disabled` (with Holded's time) after the enable: invoices approved meanwhile have no
   // link, and the UI says so until the next daily check finds the webhook enabled.
