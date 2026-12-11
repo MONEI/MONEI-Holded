@@ -1,6 +1,6 @@
 import type { Payment } from "@monei-js/node-sdk";
 import { z } from "zod";
-import { bookPayment, readBookingFields } from "../booking/book.ts";
+import { bookPayment, readBookingFields, readRefundedFields } from "../booking/book.ts";
 import { connectionIdSchema } from "../db/connections.ts";
 import { paymentIdSchema } from "../db/payments.ts";
 import { log } from "../log.ts";
@@ -52,6 +52,12 @@ export async function receiveMoneiCallback(request: Request, ctx: AppContext, co
   ) {
     log("warning", "callback_payment_mismatch", ids);
     return respond(204);
+  }
+  const refunded = readRefundedFields(payment);
+  // Else the dashboard shows "Not paid yet" for a payment MONEI will not let the link replace.
+  // Only a missing row: a `failed` row may be one the merchant recorded by hand.
+  if (refunded && !(await ctx.bookings.get(connectionId, paymentId))) {
+    await ctx.bookings.markSkipped(connectionId, paymentId, refunded);
   }
   const fields = readBookingFields(payment);
   if (!fields) return respond(204);

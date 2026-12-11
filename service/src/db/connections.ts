@@ -262,12 +262,24 @@ export function createConnections(table: AppTable) {
      * Writes only while the stored Holded key is still `holdedKey` (the ciphertext the check
      * used), so a late answer for a replaced key cannot mark the new key invalid.
      */
-    async setHealth(connectionId: string, holdedKey: string, health: Partial<Health>) {
+    async setHealth(
+      connectionId: string,
+      holdedKey: string,
+      health: Partial<Health>,
+      { storedWebhookId }: { storedWebhookId?: string } = {},
+    ) {
       return writeUnlessConflict(() =>
         entity
           .build(UpdateItemCommand)
           .item({ ...getConnectionKey(connectionId), health: buildHealthUpdate(health) })
-          .options({ condition: { attr: "holdedKey", eq: holdedKey } })
+          .options({
+            condition: {
+              and: [
+                { attr: "holdedKey", eq: holdedKey },
+                ...(storedWebhookId ? [{ attr: "webhookId" as const, eq: storedWebhookId }] : []),
+              ],
+            },
+          })
           .send(),
       );
     },

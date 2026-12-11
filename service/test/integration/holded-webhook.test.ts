@@ -271,6 +271,19 @@ describe("stale payment cancel", () => {
     expect(read.isDone()).toBe(true);
   });
 
+  // MONEI deletes an unfinished payment 6 months after its creation; a 503 would make Holded
+  // deliver every later edit of the invoice again and again.
+  it("answers 200 to an update whose current payment MONEI no longer has", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    const read = nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(404, { message: "Not found" });
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(200);
+    expect(read.isDone()).toBe(true);
+  });
+
   it("answers 503 when a pay POST sets a new current payment between the row read and the lock", async () => {
     const connectionId = await seedWebhookConnection();
     await seedInvoiceWithPayment(connectionId);

@@ -85,7 +85,7 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
 
   try {
     const monei = await ctx.openMoneiFor(connection, deadline);
-    const payment = paymentId ? await monei.getPayment(paymentId) : undefined;
+    const payment = paymentId ? await monei.findPayment(paymentId) : undefined;
     // Checked before the lock: the update our own booking fires arrives while the booking holds it.
     if (payment && payment.status !== "PENDING" && !isFinishedUnpaid(payment.status)) return respondOk();
     // A payment that moves on after the MONEI read is safe: MONEI refuses to cancel it.

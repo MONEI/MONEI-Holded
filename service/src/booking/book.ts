@@ -21,12 +21,22 @@ const MAX_ATTEMPTS = 20;
  */
 export function readBookingFields(payment: Payment): BookingFields | undefined {
   if (!isPaidStatus(payment.status) || !payment.orderId) return undefined;
+  return toBookingFields(payment, payment.orderId);
+}
+
+/** The fields of a payment refunded before any booking: the `skipped` row shows it as refunded. */
+export function readRefundedFields(payment: Payment): BookingFields | undefined {
+  if (payment.status !== "REFUNDED" || !payment.orderId) return undefined;
+  return toBookingFields(payment, payment.orderId);
+}
+
+function toBookingFields(payment: Payment, invoiceId: string): BookingFields {
   const paidAtSeconds =
     (payment.status === "SUCCEEDED" ? payment.updatedAt : undefined) ??
     payment.createdAt ??
     Math.floor(Date.now() / 1000);
   return {
-    invoiceId: payment.orderId,
+    invoiceId,
     amount: payment.amount,
     method: payment.paymentMethod?.method ?? "",
     paidAt: paidAtSeconds * 1000,

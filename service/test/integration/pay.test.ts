@@ -300,6 +300,41 @@ describe("POST", () => {
     expect((await invoices.get(connectionId, invoiceId))?.paymentId).toBe(newPaymentId);
   });
 
+  // MONEI deletes an unfinished payment 6 months after its creation.
+  it("creates a new payment when MONEI no longer has the current one", async () => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    await seedHoldedRead(connectionId);
+    nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(404, { message: "Not found" });
+    mockCreate();
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(303);
+    expect((await invoices.get(connectionId, invoiceId))?.paymentId).toBe(newPaymentId);
+  });
+
+  // The link is shared: another press must not enter a card or Bizum challenge that someone is
+  // answering; MONEI expires it within 15 minutes. Other methods keep it up to 7 days.
+  it.each([
+    ["shows payment in progress for a card payment", "card", 200],
+    ["redirects for a PayPal payment", "paypal", 303],
+  ])("in a challenge, %s", async (_case, method, status) => {
+    const { connectionId, token } = await seedPayLink();
+    await seedCurrentPayment(connectionId);
+    await seedHoldedRead(connectionId);
+    mockGetPayment(paymentId, {
+      status: "PENDING",
+      amount: 12100,
+      paymentMethod: { method },
+      nextAction: { type: "CHALLENGE", redirectUrl: `https://secure.monei.com/payments/${paymentId}/challenge` },
+    });
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(status);
+  });
+
   it("reads Holded once after 5 minutes and refreshes the cached read", async () => {
     const { connectionId, token } = await seedPayLink();
     await seedCurrentPayment(connectionId);

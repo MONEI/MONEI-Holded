@@ -236,6 +236,29 @@ describe("booking marker", () => {
     expect(bodies).toHaveLength(1);
   });
 
+  // Else the dashboard says "Not paid yet" while MONEI refuses a new payment for the invoice.
+  it("records a payment refunded before its first callback as skipped, with no Holded call", async () => {
+    const { connectionId, moneiAccountId } = await seedPaidInvoice();
+    mockPayment(buildPayment(moneiAccountId, { status: "REFUNDED" }));
+    const otherCalls = recordOtherHoldedCalls();
+
+    await sendCallback(connectionId);
+
+    expect((await bookings.get(connectionId, paymentId))?.state).toBe("skipped");
+    expect(otherCalls).toEqual([]);
+  });
+
+  it("leaves a failed booking failed when the payment is refunded", async () => {
+    const { connectionId, moneiAccountId } = await seedPaidInvoice();
+    await bookings.markToBook(connectionId, paymentId, { invoiceId, amount: 12100, method: "card", paidAt: createdAt * 1000 });
+    await bookings.markFailed(connectionId, paymentId, 403);
+    mockPayment(buildPayment(moneiAccountId, { status: "REFUNDED" }));
+
+    await sendCallback(connectionId);
+
+    expect((await bookings.get(connectionId, paymentId))?.state).toBe("failed");
+  });
+
   it("leaves a failed booking failed on a replayed callback, with no Holded call", async () => {
     const { connectionId, moneiAccountId } = await seedPaidInvoice();
     await bookings.markToBook(connectionId, paymentId, { invoiceId, amount: 12100, method: "card", paidAt: createdAt * 1000 });

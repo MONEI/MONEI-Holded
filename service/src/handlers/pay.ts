@@ -55,6 +55,17 @@ function redirectToPayment(payment: Payment, language: PageLanguage) {
   return new Response(null, { status: 303, headers: { location: url.toString(), "cache-control": "no-store" } });
 }
 
+/**
+ * A card or Bizum payment in its 3-D Secure or bank step. The link is shared, so another press
+ * must not enter the same challenge (it may be another person). MONEI expires such a payment
+ * 15 minutes after the step starts (6 for Bizum REST), then the link creates a new payment.
+ * Other methods keep a challenge until the payment's 7-day expiry, so they still redirect.
+ */
+function isInChallenge(payment: Payment) {
+  const method = payment.paymentMethod?.method;
+  return payment.nextAction?.type === "CHALLENGE" && (method === "card" || method === "bizum");
+}
+
 /** Books a paid payment unless another request holds the invoice lock: the callback or the sweep books it then. */
 async function bookWithLock(ctx: AppContext, connection: Connection, payment: Payment, deadline: Deadline) {
   const fields = readBookingFields(payment);
@@ -99,7 +110,8 @@ async function readReturnPage(ctx: AppContext, connection: Connection, row: Invo
   try {
     const deadline = createRequestDeadline();
     const monei = await ctx.openMoneiFor(connection, deadline);
-    const payment = await monei.getPayment(paymentId);
+    const payment = await monei.findPayment(paymentId);
+    if (!payment) return undefined;
     const booking = await ctx.bookings.get(connectionId, paymentId);
     if (decidePaidAction({ payment, booking, now: Date.now() }) === "book") {
       await bookWithLock(ctx, connection, payment, deadline);
@@ -242,7 +254,7 @@ async function payWithLock(ctx: AppContext, request: PayRequest): Promise<Respon
   const deadline = createRequestDeadline();
   try {
     const monei = await ctx.openMoneiFor(connection, deadline);
-    const current = row.paymentId ? await monei.getPayment(row.paymentId) : undefined;
+    const current = row.paymentId ? await monei.findPayment(row.paymentId) : undefined;
     const booking = row.paymentId ? await ctx.bookings.get(connectionId, row.paymentId) : undefined;
     const now = Date.now();
 
@@ -270,7 +282,7 @@ async function payWithLock(ctx: AppContext, request: PayRequest): Promise<Respon
     const { action, payment } = await cancelAndDecide(monei, { invoice, payment: current, booking, now });
     switch (action) {
       case "reuse":
-        if (!payment) return renderPayPage(language, { kind: "inProgress" });
+        if (!payment || isInChallenge(payment)) return renderPayPage(language, { kind: "inProgress" });
         return { payment, language, seenChanges: row.holdedChanges };
       case "create":
         return await createMoneiPayment(ctx, monei, { ...request, language, invoice, contactId, holded });

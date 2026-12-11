@@ -209,6 +209,22 @@ describe("daily health check", () => {
     expect((await connections.get(connectionId))?.health).toMatchObject({ webhook: "missing", checkedAt: now });
   });
 
+  // A Recreate stores a new webhook while the check reads the old one.
+  it("keeps the health a Recreate wrote during the check", async () => {
+    const connectionId = await seedChecked(day);
+    const notFound = readFixture("webhook-not-found.json");
+    holded(healthKey)
+      .get(`/api/v2/webhooks/${webhookId}`)
+      .reply(async () => {
+        await connections.update(connectionId, { webhook: { id: "6b1b000000000000000000f1", secret: "whsec_recreated" } });
+        return [notFound.status, notFound.body];
+      });
+
+    await runSweep(ctx);
+
+    expect((await connections.get(connectionId))?.health.webhook).toBe("ok");
+  });
+
   it("marks the Holded key invalid on a 401", async () => {
     const connectionId = await seedChecked(day);
     holded(healthKey).get(`/api/v2/webhooks/${webhookId}`).reply(401, readFixture("error-invalid-key.json").body);

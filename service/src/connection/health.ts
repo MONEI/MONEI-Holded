@@ -21,7 +21,8 @@ function describeWebhookFailure(error: unknown) {
 
 /**
  * The daily check of a connection's webhook and Holded key. Every write is conditional on the
- * key ciphertext this check used, so a late answer for a replaced key changes nothing. Every
+ * key ciphertext and the webhook id this check used, so a late answer for a replaced key or
+ * webhook changes nothing. Every
  * outcome stamps `checkedAt`, so a failing check costs one Holded call a day, not one per sweep.
  * Holded allows edits of a webhook's address and events, so a changed webhook is set back (an
  * update, not a delete: after a change of the public base URL, each webhook moves to the new one).
@@ -34,7 +35,9 @@ export async function checkWebhookHealth(
   const { connectionId, holdedKey, webhookId } = connection;
   if (!webhookId) return;
   const checkedAt = Date.now();
-  const setHealth = (health: Partial<Health>) => connections.setHealth(connectionId, holdedKey, { ...health, checkedAt });
+  // A Recreate during the check stores a new webhook id; the old webhook's answer is not its health.
+  const setHealth = (health: Partial<Health>) =>
+    connections.setHealth(connectionId, holdedKey, { ...health, checkedAt }, { storedWebhookId: webhookId });
 
   let webhook;
   try {

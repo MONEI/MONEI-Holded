@@ -128,6 +128,7 @@ export async function updateConnection(request: Request, ctx: AppContext, connec
   const deadline = createRequestDeadline();
   let isWebhookGone = false;
   let isCompanyProven = true;
+  let holded: HoldedClient | undefined;
   try {
     if (input.moneiKey) {
       const verified = await verifyMoneiKey(input.moneiKey, deadline);
@@ -137,12 +138,19 @@ export async function updateConnection(request: Request, ctx: AppContext, connec
       }
     }
     if (input.holdedKey) {
-      const holded = ctx.openHolded(input.holdedKey, deadline);
+      holded = ctx.openHolded(input.holdedKey, deadline);
       const refusal = await checkHoldedKey(holded, ctx, { excludeConnectionId: connectionId });
       if (refusal) return fail(400, refusal.error);
       const proof = await proveSameHoldedCompany(holded, ctx, connection);
       if ("error" in proof) return fail(400, proof.error);
       ({ isWebhookGone, isCompanyProven } = proof);
+    }
+    // A settings page opened before a company change still lists the old company's accounts.
+    if (input.treasuryId) {
+      const treasuries = await (holded ?? (await ctx.openHoldedFor(connection, deadline))).listTreasuries();
+      if (!treasuries.some(({ id }) => id === input.treasuryId)) {
+        return fail(400, "This treasury account is not in the connected Holded company. Reload the page.");
+      }
     }
   } catch (error) {
     return failUpstream("connection_update_failed", { connectionId }, error);
@@ -158,12 +166,19 @@ export async function updateConnection(request: Request, ctx: AppContext, connec
       treasuryId: input.treasuryId ?? (isCompanyProven ? undefined : null),
     },
     // A Recreate that stored a webhook since the proof read the connection used the old key's company.
-    holdedKey ? { storedWebhookId: connection.webhookId ?? null } : {},
+    // A treasury account was checked with the stored key, which a key replacement may have changed.
+    holdedKey
+      ? { storedWebhookId: connection.webhookId ?? null }
+      : input.treasuryId
+        ? { storedHoldedKey: connection.holdedKey }
+        : {},
   );
   if (outcome === "unchanged") {
     const current = await ctx.connections.get(connectionId);
     if (current && current.disconnectedAt === undefined) {
-      return fail(409, "The Holded webhook changed meanwhile. Try again.");
+      return holdedKey
+        ? fail(409, "The Holded webhook changed meanwhile. Try again.")
+        : fail(409, "The Holded API key changed meanwhile. Reload the page.");
     }
     return fail(401, "Sign in again.");
   }

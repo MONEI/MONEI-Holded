@@ -40,6 +40,16 @@ export function createMoneiClient(key: string, deadline: Deadline) {
   return {
     createPayment: (request: CreatePaymentRequest) => callMonei(() => monei.payments.create(request)),
     getPayment: (paymentId: string) => callMonei(() => monei.payments.get(paymentId)),
+    // MONEI deletes an unfinished payment 6 months after its creation (checkouts table TTL), so a
+    // stored current payment can answer 404: then the invoice has no current payment.
+    async findPayment(paymentId: string) {
+      try {
+        return await callMonei(() => monei.payments.get(paymentId));
+      } catch (error) {
+        if (readMoneiHttpStatus(error) === 404) return undefined;
+        throw error;
+      }
+    },
     // A 4xx means MONEI would not cancel it now (the buyer is confirming, or it is already final).
     // A 429 says nothing about the payment, so it throws like a 5xx.
     async cancelPayment(paymentId: string): Promise<{ canceled: true } | { refused: number }> {

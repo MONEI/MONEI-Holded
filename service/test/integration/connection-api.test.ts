@@ -37,6 +37,15 @@ function mockWebhookCreate(scope: nock.Scope, id = "6b1b000000000000000000c1") {
     .reply(201, { ...readFixture("webhook-create.json").body, id, secret: "whsec_created_in_test" });
 }
 
+function buildTreasuryPage(ids: string[]) {
+  const [account] = readFixture("treasury-accounts.spec.json").body.items as Record<string, unknown>[];
+  return { items: ids.map((id) => ({ ...account, id })), cursor: null, has_more: false };
+}
+
+function mockTreasuries(scope: nock.Scope, ids: string[]) {
+  return scope.get("/api/v2/treasury/accounts").reply(200, buildTreasuryPage(ids));
+}
+
 async function readCookie(response: Response) {
   return response.headers.get("set-cookie")?.split(";")[0];
 }
@@ -301,6 +310,7 @@ describe("PUT /api/connection", () => {
     const scope = holded("holded-unproven-key");
     mockProbes(scope);
     mockWebhookList(scope, []);
+    if (treasuryId) mockTreasuries(scope, [treasuryId]);
 
     const response = await call("PUT", "/api/connection", {
       cookie: await buildCookie(connectionId),
@@ -396,6 +406,7 @@ describe("PUT /api/connection", () => {
   it("stores the treasury account the merchant picks and refuses an id Holded never makes", async () => {
     const { connectionId } = await seedConnection();
     const cookie = await buildCookie(connectionId);
+    mockTreasuries(holded("holded-seeded-key"), ["507f1f77bcf86cd799439011"]);
 
     const saved = await call("PUT", "/api/connection", { cookie, body: { treasuryId: "507f1f77bcf86cd799439011" } });
     const refused = await call("PUT", "/api/connection", { cookie, body: { treasuryId: "not-an-id" } });
@@ -403,6 +414,43 @@ describe("PUT /api/connection", () => {
     expect(saved.status).toBe(204);
     expect(refused.status).toBe(400);
     expect((await connections.get(connectionId))?.treasuryId).toBe("507f1f77bcf86cd799439011");
+  });
+
+  // A settings page opened before a Holded company change still lists the old company's accounts.
+  it("refuses a treasury account that the connected Holded company does not list", async () => {
+    const { connectionId } = await seedConnection();
+    mockTreasuries(holded("holded-seeded-key"), ["507f1f77bcf86cd799439011"]);
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { treasuryId: "6b1b0000000000000000aa02" },
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: "This treasury account is not in the connected Holded company. Reload the page.",
+    });
+    expect((await connections.get(connectionId))?.treasuryId).toBeUndefined();
+  });
+
+  // The account was checked with the old key; the new key may be of another company.
+  it("refuses a treasury account when the Holded key is replaced while it is checked", async () => {
+    const { connectionId } = await seedConnection();
+    const newKey = await secrets.encrypt("holded-replaced-key");
+    holded("holded-seeded-key")
+      .get("/api/v2/treasury/accounts")
+      .reply(async () => {
+        await connections.update(connectionId, { holdedKey: newKey });
+        return [200, buildTreasuryPage(["507f1f77bcf86cd799439011"])];
+      });
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { treasuryId: "507f1f77bcf86cd799439011" },
+    });
+
+    expect(response.status).toBe(409);
+    expect((await connections.get(connectionId))?.treasuryId).toBeUndefined();
   });
 
   it("keeps the connection and its webhook when the Holded key changes, and marks the key healthy", async () => {
