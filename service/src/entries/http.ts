@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Env } from "../env.ts";
 import { logUnhandledRequest } from "../log.ts";
-import type { Router } from "./router.ts";
+import { readRoutePattern, type Router } from "./router.ts";
 import { serveConfigUi } from "./serveConfigUi.ts";
 
 export function createNodeServer({ env, router }: { env: Env; router: Router }) {
@@ -41,7 +41,8 @@ export function createNodeServer({ env, router }: { env: Env; router: Router }) 
         outgoing.end();
       }
     } catch (error) {
-      logUnhandledRequest(incoming.url, error);
+      const path = incoming.url?.split("?", 1)[0] ?? "";
+      logUnhandledRequest({ method: incoming.method, route: readRoutePattern(path, env.PUBLIC_BASE_URL) }, error);
       if (outgoing.headersSent) {
         outgoing.destroy();
       } else {

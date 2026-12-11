@@ -2,7 +2,18 @@ import { ApiException } from "@monei-js/node-sdk";
 import { HoldedError } from "./holded/schemas.ts";
 import { MoneiAuthError, readMoneiHttpStatus, readMoneiRequestId } from "./monei/errors.ts";
 
-const safeNames = new Set(["AbortError", "AxiosError", "CanceledError", "TimeoutError"]);
+const safeNames = new Set([
+  "AbortError",
+  "AxiosError",
+  "CanceledError",
+  "RangeError",
+  "SyntaxError",
+  "TimeoutError",
+  "TypeError",
+  "ZodError",
+]);
+// Node and Axios error codes such as ERR_STREAM_PREMATURE_CLOSE: a constant, never request data.
+const errorCodePattern = /^[A-Z][A-Z0-9_]*$/;
 
 // The log's redaction rule: named fields only, never a body, a header or a key.
 function sanitizeError(error: unknown) {
@@ -32,9 +43,11 @@ function sanitizeError(error: unknown) {
     };
   }
 
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
   return {
     name: error instanceof Error && safeNames.has(error.name) ? error.name : "Error",
     status: readMoneiHttpStatus(error),
+    code: typeof code === "string" && errorCodePattern.test(code) ? code : undefined,
   };
 }
 
@@ -55,7 +68,10 @@ export function log(
   else console.error(entry);
 }
 
-export function logUnhandledRequest(path: string | undefined, error: unknown) {
-  const isMoneyRequest = /\/api\/(?:callbacks\/monei\/|pay\/)/.test(path?.split("?", 1)[0] ?? "");
-  log(isMoneyRequest ? "critical" : "error", "request_failed", {}, error);
+const moneyRoutes = new Set(["/api/callbacks/monei/:connectionId", "/api/pay/:token"]);
+
+/** `route` is the matched route pattern; undefined for the config UI and unknown paths. */
+export function logUnhandledRequest({ method, route }: { method?: string; route?: string }, error: unknown) {
+  const level = route && moneyRoutes.has(route) ? "critical" : "error";
+  log(level, "request_failed", { method, route }, error);
 }
