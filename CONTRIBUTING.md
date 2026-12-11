@@ -31,7 +31,7 @@ The end-to-end tests use the MONEI test API and a real Holded account. Holded ha
 
 1. Use a Holded account that is only for these tests. Every run deletes the connector webhooks that earlier runs left on a quick tunnel host; other webhooks stay. The account keeps the approved test invoices, because Holded does not delete approved invoices.
 2. Copy `e2e/.env.example` to `e2e/.env`.
-3. Set `HOLDED_E2E_API_KEY` in `e2e/.env`. Make the key in Holded under **Settings → API**, with **Full** on invoices, invoicing settings, contacts, payments and webhooks, and **Read** on banks and usage.
+3. Set `HOLDED_E2E_API_KEY` in `e2e/.env`. Make an API token in Holded under **Settings → Developers → Credentials** (**New API Token**, **By areas**), with **Full** on invoices, invoicing settings, contacts, payments and webhooks, and **Read** on banks and usage. Do not use API Keys v1.
 4. Set `MONEI_TEST_API_KEY` in the same file. Use a `pk_test_` key of a MONEI test account with card payments enabled. The account must have no active connection on the local test stack, or connect answers "already connected". Each spec disconnects at its end.
 5. Run `make e2e`.
 6. Run `make e2e-stop` when you finish.

@@ -27,7 +27,7 @@
 
 The connector uses the [Holded API v2](https://api.holded.com/openapi/api2.json) and the MONEI API. It identifies itself to both with the User-Agent `MONEI/Holded/<version>`.
 
-## Deploy
+## Hosting
 
 MONEI hosts the connector at `https://holded.monei.com`. To host it yourself, deploy your own AWS stack (see [Self-hosting](#self-hosting)).
 
@@ -48,7 +48,7 @@ You need:
 
 In Holded, **Write** does not give read access, so Invoices and Webhooks need **Full**. The connector needs no level on Payments: it records a payment through the invoice.
 
-1. Open the connector. Under **New connection**, enter the Holded API key.
+1. Open the connector. Under **New connection**, enter the Holded API token in **Holded API key**.
 2. Connect your MONEI account in one of these ways:
    - Select **Live** or **Test**, then select **Connect with MONEI**. Approve access in MONEI. MONEI creates an API key for the connector. Go back to the connector from the result page.
    - Select **Use a MONEI API key instead**. Enter a `pk_live_` or `pk_test_` key and select **Connect with an API key**. The key sets the mode. The connector refuses other key types.
@@ -58,7 +58,12 @@ Holded refuses a second webhook for an event that another integration already re
 
 The connector encrypts the saved keys. A session lasts 12 hours. To sign in again, enter the Holded API key or a `pk_` MONEI key of the connection. A Holded key signs in only with the Webhooks level **Full**.
 
-In **Settings**, you can select the Holded treasury account for recorded payments (you can change it later, but not clear it; the account must be in the connected Holded company, so reload the page after you change the company), replace the Holded key (it must belong to the same Holded account; if Holded cannot show the connector's webhook to the new key and the connection has no invoice yet, disconnect and connect again; if the webhook is already marked missing and there is no invoice, the key is accepted and the treasury account goes back to the Holded default), replace the MONEI key (it must belong to the same MONEI account and mode), or select **Reconnect with MONEI**.
+In **Settings**, you can:
+
+- Select the Holded treasury account for recorded payments. You can change it later, but not clear it. The account must be in the connected Holded company: reload the page after you change the company.
+- Replace the Holded key. The new key must belong to the same Holded account. If Holded cannot show the connector's webhook to the new key and the connection has no invoice yet, disconnect and connect again. If the webhook is already marked missing and there is no invoice, the key is accepted and the treasury account goes back to the Holded default.
+- Replace the MONEI key. The new key must belong to the same MONEI account and mode.
+- Select **Reconnect with MONEI**.
 
 ## Take payments
 
@@ -127,11 +132,11 @@ For CodeBuild, set `STAGE` to `dev` or `prod` and grant the build role access to
 | `certificate-arn` | `APP_CERTIFICATE_ARN` | ACM certificate ARN from `us-east-1` |
 | `public-base-url` | `PUBLIC_BASE_URL` | HTTPS origin of the app, such as `https://pay.example.com` |
 | `alarm-topic-arn` | `ALARM_TOPIC_ARN` | Existing SNS topic for CloudWatch alarms |
-| `connect-url` | `MONEI_CONNECT_URL` | Connect broker origin for the dev stage |
+| `connect-url` | `MONEI_CONNECT_URL` | Connect broker origin, read only for the `dev` stage. Use `https://oauth.monei.com` |
 
 For a manual deployment, export `APP_DOMAIN`, `APP_CERTIFICATE_ARN`, and `PUBLIC_BASE_URL`. Set `AWS_DEFAULT_REGION` to the deployment region.
 
-Every stage except `dev` uses the public Connect broker (`https://oauth.monei.com`) by default. Set `MONEI_CONNECT_URL` to use a different broker; a stage named `dev` needs it, or Connect with MONEI fails. If `PUBLIC_BASE_URL` is not set, the deploy uses a placeholder value with no error, but the app refuses to start: every route fails and the sweep does not run until you set the correct value and deploy again. No Holded webhook is changed. For a manual deployment, `ALARM_TOPIC_ARN` is optional. Set it if you have an SNS topic that permits CloudWatch to publish. Otherwise, subscribe to the topic in the stack's `CriticalAlarmTopicArn` output. The alarm fires on log lines with `level: critical`, for example a payment that Holded refuses.
+Every stage except `dev` uses the MONEI Connect broker (`https://oauth.monei.com`) by default. A stage named `dev` defaults to a placeholder that fails: set `MONEI_CONNECT_URL` to `https://oauth.monei.com`. The connector calls the live MONEI API, so a key from any other broker does not work. If `PUBLIC_BASE_URL` is not set, the deploy uses a placeholder value with no error, but the app refuses to start: every route fails and the sweep does not run until you set the correct value and deploy again. No Holded webhook is changed. For a manual deployment, `ALARM_TOPIC_ARN` is optional. Set it if you have an SNS topic that permits CloudWatch to publish. Otherwise, subscribe to the topic in the stack's `CriticalAlarmTopicArn` output. The alarm fires on log lines with `level: critical`, for example a payment that Holded refuses.
 
 ```sh
 corepack enable pnpm
@@ -145,7 +150,12 @@ pnpm build:ui
 3. Point the app hostname to `UiDistributionDomain`.
 4. Open `<PUBLIC_BASE_URL>/` and connect.
 
-Connect requires a broker that supports the Holded client. The broker must accept your app's HTTPS callback URL at `/api/connect/callback`. Use a MONEI API key if the broker refuses your hostname.
+**Connect with MONEI works only on the MONEI-hosted connector.** The MONEI Connect broker accepts the Holded callback only from `holded.monei.com`. On your own host, select **Use a MONEI API key instead** and connect with a `pk_live_` or `pk_test_` key.
+
+## Support
+
+- Merchant help: [documentation](https://docs.monei.com/accounting/holded/) and [support@monei.com](mailto:support@monei.com).
+- Bugs in the connector: open a [GitHub issue](https://github.com/MONEI/MONEI-Holded/issues). Do not put API keys, tokens or customer data in an issue.
 
 ## Development
 
