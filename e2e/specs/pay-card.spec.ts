@@ -20,6 +20,14 @@ test("a buyer pays an English invoice by card after a declined attempt", async (
     findPayUrl(page, invoice.documentNumber),
   );
 
+  await test.step("Copy link puts the pay link on the clipboard", async () => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: appUrl });
+    const row = page.getByRole("listitem").filter({ hasText: invoice.documentNumber });
+    await row.getByRole("button", { name: "Copy link" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Pay link copied." })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(payUrl);
+  });
+
   const firstPaymentId = await test.step("The first page follows the browser, before any Holded read", async () => {
     await page.goto(payUrl);
     await expect(page.getByRole("heading", { name: `Factura ${invoice.documentNumber}` })).toBeVisible();

@@ -28,6 +28,7 @@ const {
   invoices,
   bookings,
   buildCookie,
+  seedConnection,
   seedPaidInvoice,
   sendCallback,
   readLogLevels,
@@ -165,6 +166,18 @@ describe("ignored callbacks", () => {
     const fetch = nock(moneiApi).get("/v1/payments/forged-id").reply(200, buildPayment(moneiAccountId));
 
     const response = await sendCallback(connectionId, "forged-id");
+
+    expect(response.status).toBe(401);
+    expect(fetch.isDone()).toBe(false);
+  });
+
+  // The URL names the connection: another merchant's payment must not unlock a fetch with this key.
+  it("answers 401 with no MONEI fetch for a payment another connection made", async () => {
+    await seedPaidInvoice();
+    const other = await seedConnection();
+    const fetch = nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(200, buildPayment(other.moneiAccountId));
+
+    const response = await sendCallback(other.connectionId);
 
     expect(response.status).toBe(401);
     expect(fetch.isDone()).toBe(false);
