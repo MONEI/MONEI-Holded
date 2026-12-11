@@ -51,7 +51,8 @@ e2e: install e2e-tools
 
 # With E2E_APP_URL set, stop and start leave the local stack's containers and seed alone and use their
 # own seed file, so the smoke can also run against the local stack's tunnel. Its seed still deletes the
-# quick tunnel webhooks (one webhook per event per Holded account). The stop after the run deletes its Holded data.
+# quick tunnel webhooks (one webhook per event per Holded account): disconnect a local connection first.
+# The stop after the run deletes its Holded data.
 smoke-remote: install e2e-tools
 	@test -n "$$E2E_APP_URL" || { printf '%s\n' 'Set E2E_APP_URL to the deployed app HTTPS origin.'; exit 1; }
 	@umask 077; logs=$$(mktemp) || exit 1; trap 'rm -f "$$logs"' EXIT; status=0; \

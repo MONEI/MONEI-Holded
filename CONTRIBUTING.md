@@ -64,7 +64,7 @@ GitHub Actions uses the repository secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_
 2. Run `make smoke-remote E2E_APP_URL=https://app.example.com`. Replace the example with the HTTPS origin of the deployed app.
 3. Check the stage's Lambda logs for warnings and errors during the test.
 
-The test connects with the two keys, approves an invoice in Holded, pays it by card on the MONEI page, checks that Holded records the payment, and disconnects. It uses its own seed and deletes the Holded data after the run. It also scans its output for the keys. It leaves the containers and the seed of a local stack alone, so you can also run it against the tunnel origin of `make e2e-start`. Like every run, it deletes the connector webhooks on quick tunnel hosts, and Holded allows one webhook per event: disconnect a connection on the local stack before the test, or select **Recreate webhook** after it.
+The test connects with the two keys, approves an invoice in Holded, pays it by card on the MONEI page, checks that Holded records the payment, and disconnects. It uses its own seed and deletes the Holded data after the run. It also scans its output for the keys. It leaves the containers and the seed of a local stack alone, so you can also run it against the tunnel origin of `make e2e-start`. Like every run, it deletes the connector webhooks on quick tunnel hosts, and Holded allows one webhook per event. Disconnect a connection on the local stack before the test: the test connects with the same MONEI test key, which answers "already connected" while that connection is active.
 
 ## Release
 

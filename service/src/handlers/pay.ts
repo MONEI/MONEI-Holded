@@ -216,7 +216,8 @@ async function cancelAndDecide(
  * The Holded webhook drops the cached read (and counts the change) outside the lock, then answers
  * 503 while this POST holds it. Checked after the release: a change counted before it means the
  * invoice read may be stale, and the buyer must not be sent to pay it before Holded redelivers
- * the event. A webhook that comes after the release takes the lock and handles the payment itself.
+ * the event. A change counted after this read is the open gap: its webhook may cancel the
+ * payment, or answer 503 and leave it payable until Holded redelivers the event.
  */
 async function redirectUnlessChanged(
   ctx: AppContext,
