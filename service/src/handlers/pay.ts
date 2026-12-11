@@ -122,7 +122,7 @@ export async function payInvoice(request: Request, ctx: AppContext, token: strin
   if (!target) return renderPayPage(pickPageLanguage({ acceptLanguage }), { kind: "invalid" });
   const { connectionId, invoiceId } = target;
 
-  const outcome = await ctx.locks.runWithLock(connectionId, invoiceId, async () => {
+  const outcome = await ctx.locks.runWithLock(connectionId, invoiceId, async (): Promise<Response | PayRedirect> => {
     // Read under the lock: the Holded webhook relies on it to see a payment this POST creates.
     const connection = await ctx.connections.get(connectionId);
     const row = connection ? await ctx.invoices.get(connectionId, invoiceId) : undefined;
@@ -132,7 +132,10 @@ export async function payInvoice(request: Request, ctx: AppContext, token: strin
     }
     return payWithLock(ctx, { connection, row, invoiceId, token, acceptLanguage, language });
   });
-  if (outcome !== "held") return outcome.value;
+  if (outcome !== "held") {
+    const result = outcome.value;
+    return result instanceof Response ? result : redirectUnlessChanged(ctx, { connectionId, invoiceId, ...result });
+  }
   const row = await ctx.invoices.get(connectionId, invoiceId);
   return renderPayPage(pickPageLanguage({ invoiceLanguage: row?.language, acceptLanguage }), { kind: "inProgress" });
 }
@@ -147,6 +150,9 @@ type PayRequest = {
 };
 
 type SettledAction = Exclude<PayAction, "replace" | "cancelOnly">;
+
+/** The payment to send the buyer to once the invoice lock is released; `seenChanges` is the row's `holdedChanges` under the lock. */
+type PayRedirect = { payment: Payment; language: PageLanguage; seenChanges?: number };
 
 // "replace" and "cancelOnly" need a PENDING payment to cancel; without one the buyer waits.
 function toSettledAction(action: PayAction): SettledAction {
@@ -208,15 +214,26 @@ async function cancelAndDecide(
 
 /**
  * The Holded webhook drops the cached read (and counts the change) outside the lock, then answers
- * 503 while this POST holds it. A change since the POST read the row means the invoice read may
- * be stale: the buyer must not be sent to pay it before Holded redelivers the event.
+ * 503 while this POST holds it. Checked after the release: a change counted before it means the
+ * invoice read may be stale, and the buyer must not be sent to pay it before Holded redelivers
+ * the event. A webhook that comes after the release takes the lock and handles the payment itself.
  */
-async function hasHoldedChanged(ctx: AppContext, { connection, row, invoiceId }: PayRequest) {
-  const current = await ctx.invoices.get(connection.connectionId, invoiceId);
-  return current?.holdedChanges !== row.holdedChanges;
+async function redirectUnlessChanged(
+  ctx: AppContext,
+  { connectionId, invoiceId, payment, language, seenChanges }: PayRedirect & { connectionId: string; invoiceId: string },
+) {
+  const ids = { connectionId, invoiceId, paymentId: payment.id };
+  try {
+    const current = await ctx.invoices.get(connectionId, invoiceId);
+    if (current?.holdedChanges !== seenChanges) return renderInvoiceChanged(language, ids);
+  } catch (error) {
+    log("critical", "pay_failed", ids, error);
+    return renderPayPage(language, { kind: "unavailable" });
+  }
+  return redirectToPayment(payment, language);
 }
 
-async function payWithLock(ctx: AppContext, request: PayRequest) {
+async function payWithLock(ctx: AppContext, request: PayRequest): Promise<Response | PayRedirect> {
   const { connection, row, invoiceId } = request;
   const { connectionId } = connection;
   const ids = { connectionId, invoiceId, paymentId: row.paymentId };
@@ -253,8 +270,7 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
     switch (action) {
       case "reuse":
         if (!payment) return renderPayPage(language, { kind: "inProgress" });
-        if (await hasHoldedChanged(ctx, request)) return renderInvoiceChanged(language, ids);
-        return redirectToPayment(payment, language);
+        return { payment, language, seenChanges: row.holdedChanges };
       case "create":
         return await createMoneiPayment(ctx, monei, { ...request, language, invoice, contactId, holded });
       case "book":
@@ -282,7 +298,7 @@ async function createMoneiPayment(
   ctx: AppContext,
   monei: MoneiClient,
   request: PayRequest & { invoice: PayInvoice; contactId?: string; holded: HoldedClient },
-) {
+): Promise<Response | PayRedirect> {
   const { connection, row, invoiceId, token, language, invoice, contactId, holded } = request;
   const { connectionId } = connection;
   // A cached invoice read has no contact, and a merchant may delete the contact of an approved
@@ -318,8 +334,5 @@ async function createMoneiPayment(
   // even when the invoice changed meanwhile: the webhook redelivery cancels it.
   await ctx.payments.record(connectionId, payment.id, invoiceId);
   await ctx.invoices.setCurrentPayment(connectionId, invoiceId, payment.id);
-  if (await hasHoldedChanged(ctx, request)) {
-    return renderInvoiceChanged(language, { connectionId, invoiceId, paymentId: payment.id });
-  }
-  return redirectToPayment(payment, language);
+  return { payment, language, seenChanges: row.holdedChanges };
 }

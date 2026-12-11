@@ -56,7 +56,7 @@ Keep `.env` and `e2e/.env` out of commits, logs and reports. The Makefile passes
 
 `e2e/scripts/scan-logs.ts` looks for both keys, Holded webhook secrets (`whsec_`) and the tunnel hosts in the logs, `e2e/test-results/` and the HTML report, ZIP files included. GitHub Actions runs the scan after each run and uploads the report only after a clean scan. A local `make e2e` does not run the scan. Do not share `e2e/test-results/`, `e2e/playwright-report/` or the app log from a local run. `make e2e-stop` leaves the first two on disk; delete them after a failed run.
 
-GitHub Actions uses the repository secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_API_KEY`. The e2e workflow runs weekly, on manual dispatch, and on pull requests from this repository that change files other than `docs/**` and `*.md`. One run executes at a time, because runs share the Holded account and its quota.
+GitHub Actions uses the repository secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_API_KEY`. The e2e workflow runs weekly, on manual dispatch, and on pull requests from this repository that change files other than `docs/**` and `*.md`. One run executes at a time, because runs share the Holded account and its quota. Other runs wait in the queue; none is cancelled.
 
 ## Test a deployed stage
 
@@ -64,7 +64,7 @@ GitHub Actions uses the repository secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_
 2. Run `make smoke-remote E2E_APP_URL=https://app.example.com`. Replace the example with the HTTPS origin of the deployed app.
 3. Check the stage's Lambda logs for warnings and errors during the test.
 
-The test connects with the two keys, approves an invoice in Holded, pays it by card on the MONEI page, checks that Holded records the payment, and disconnects. It uses its own seed and deletes the Holded data after the run. It also scans its output for the keys. It leaves a local stack alone, so you can also run it against the tunnel origin of `make e2e-start`.
+The test connects with the two keys, approves an invoice in Holded, pays it by card on the MONEI page, checks that Holded records the payment, and disconnects. It uses its own seed and deletes the Holded data after the run. It also scans its output for the keys. It leaves the containers and the seed of a local stack alone, so you can also run it against the tunnel origin of `make e2e-start`. Like every run, it deletes the connector webhooks on quick tunnel hosts, and Holded allows one webhook per event: disconnect a connection on the local stack before the test, or select **Recreate webhook** after it.
 
 ## Release
 

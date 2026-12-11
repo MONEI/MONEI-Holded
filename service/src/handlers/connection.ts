@@ -181,6 +181,6 @@ export async function disconnectConnection(_request: Request, ctx: AppContext, c
 
 export async function recreateWebhook(_request: Request, ctx: AppContext, connection: Connection) {
   const holded = await ctx.openHoldedFor(connection, createRequestDeadline());
-  const { error } = await setUpWebhook(connection.connectionId, holded, ctx);
+  const { error } = await setUpWebhook(connection, holded, ctx);
   return error ? fail(422, error) : respondNoContent();
 }

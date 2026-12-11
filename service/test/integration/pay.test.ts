@@ -15,7 +15,7 @@ import {
   usePaidInvoice,
 } from "./paidInvoice.ts";
 
-const { call, secrets, invoices, payments, bookings, connections, seedPaidInvoice, readLogLevels } = usePaidInvoice();
+const { table, call, secrets, invoices, payments, bookings, connections, seedPaidInvoice, readLogLevels } = usePaidInvoice();
 const payLinks = createPayLinks(secrets);
 
 /** `contact_id` of `invoice-approved-fr.json`. */
@@ -475,6 +475,40 @@ describe("POST", () => {
 
     const response = await pressPay(token);
 
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("No disponible");
+    expect((await invoices.get(connectionId, invoiceId))?.paymentId).toBe(newPaymentId);
+  });
+
+  // The webhook got 503 because this press still held the lock; a redirect sent after its change
+  // would let the buyer pay the old amount before Holded redelivers the event.
+  it("does not redirect when a change event arrives while the press releases the lock", async () => {
+    const { connectionId, token } = await seedPayLink();
+    mockHoldedInvoice();
+    mockContact();
+    mockCreate();
+    const documentClient = table.getDocumentClient();
+    const lockKey = `LOCK#${connectionId}#${invoiceId}`;
+    let hasFired = false;
+    documentClient.middlewareStack.add(
+      (next, context) => async (args) => {
+        if (!hasFired && context.commandName === "DeleteItemCommand" && JSON.stringify(args.input).includes(lockKey)) {
+          hasFired = true;
+          await invoices.dropHoldedRead(connectionId, invoiceId);
+        }
+        return next(args);
+      },
+      { step: "initialize", name: "changeBeforeLockRelease" },
+    );
+
+    let response: Response;
+    try {
+      response = await pressPay(token);
+    } finally {
+      documentClient.middlewareStack.remove("changeBeforeLockRelease");
+    }
+
+    expect(hasFired).toBe(true);
     expect(response.status).toBe(503);
     expect(await response.text()).toContain("No disponible");
     expect((await invoices.get(connectionId, invoiceId))?.paymentId).toBe(newPaymentId);

@@ -14,10 +14,13 @@ on:
 permissions:
   contents: read
 
-# One run at a time: every run deletes all webhooks of the shared e2e Holded account and spends its quota.
+# One run at a time: Holded allows one webhook per event on the shared e2e account, every run
+# deletes the quick tunnel webhooks there, and every run spends its quota. `queue: max` keeps
+# waiting runs; the default keeps one and cancels it when another arrives, failing that PR's CI.
 concurrency:
   group: e2e-holded
   cancel-in-progress: false
+  queue: max
 
 jobs:
   e2e:

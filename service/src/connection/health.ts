@@ -61,9 +61,11 @@ export async function checkWebhookHealth(
  * our URL, then subscribes the connection. Never throws, so a connection that was just created
  * keeps its MONEI key; the reason is shown with "Recreate webhook". Holds the connection's
  * webhook lock until the new id is stored, so no stale-webhook clear deletes it meanwhile.
+ * `holded` must use the key whose stored ciphertext is `holdedKey`: a key replaced meanwhile may
+ * belong to another Holded account, so the webhook is stored only while that key is unchanged.
  */
 export async function setUpWebhook(
-  connectionId: string,
+  { connectionId, holdedKey }: Pick<Connection, "connectionId" | "holdedKey">,
   holded: HoldedClient,
   deps: Deps,
 ): Promise<{ error?: string }> {
@@ -74,12 +76,14 @@ export async function setUpWebhook(
       if (cleared.hasOwnWebhook) return {};
 
       const webhook = await holded.createWebhook(buildWebhookUrl(deps.env.PUBLIC_BASE_URL, connectionId));
-      const written = await deps.connections.update(connectionId, {
-        webhook: { id: webhook.id, secret: await deps.secrets.encrypt(webhook.secret) },
-      });
+      const written = await deps.connections.update(
+        connectionId,
+        { webhook: { id: webhook.id, secret: await deps.secrets.encrypt(webhook.secret) } },
+        { storedHoldedKey: holdedKey },
+      );
       if (written === "unchanged") {
         await holded.deleteWebhook(webhook.id).catch(() => undefined);
-        return { error: "The connection was disconnected." };
+        return { error: "The connection was disconnected or its Holded key was replaced. Try again." };
       }
       return {};
     });

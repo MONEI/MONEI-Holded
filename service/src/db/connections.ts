@@ -209,7 +209,8 @@ export function createConnections(table: AppTable) {
     },
     /**
      * A new Holded key marks the key healthy; a new webhook marks the webhook healthy.
-     * Unchanged when the connection is missing or disconnected.
+     * Unchanged when the connection is missing or disconnected, or when `storedHoldedKey` is set
+     * and the stored Holded key ciphertext is no longer it.
      */
     async update(
       connectionId: string,
@@ -219,6 +220,7 @@ export function createConnections(table: AppTable) {
         treasuryId?: string;
         webhook?: { id: string; secret: string };
       },
+      { storedHoldedKey }: { storedHoldedKey?: string } = {},
     ) {
       const { webhook, ...keys } = fields;
       return writeUnlessConflict(() =>
@@ -235,7 +237,11 @@ export function createConnections(table: AppTable) {
               }),
             }),
           })
-          .options({ condition: activeConnection })
+          .options({
+            condition: storedHoldedKey
+              ? { and: [...activeConnection.and, { attr: "holdedKey", eq: storedHoldedKey }] }
+              : activeConnection,
+          })
           .send(),
       );
     },

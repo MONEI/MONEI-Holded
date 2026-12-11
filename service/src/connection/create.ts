@@ -21,17 +21,18 @@ export async function createConnection(
   deps: Pick<AppContext, "env" | "connections" | "secrets" | "locks">,
   deadline: Deadline,
 ): Promise<{ alreadyConnected: true } | { connectionId: string; webhookError?: string }> {
+  const holdedKey = await deps.secrets.encrypt(fields.holdedKey);
   const connectionId = await deps.connections.create({
     moneiAccountId: fields.moneiAccountId,
     mode: fields.mode,
     moneiKey: await deps.secrets.encrypt(fields.moneiKey),
-    holdedKey: await deps.secrets.encrypt(fields.holdedKey),
+    holdedKey,
   });
   if (!connectionId) return { alreadyConnected: true };
 
   if (deadline.remainingMs < WEBHOOK_STEP_MIN_MS) {
     return { connectionId, webhookError: "There was no time left to create the Holded webhook." };
   }
-  const { error } = await setUpWebhook(connectionId, holded, deps);
+  const { error } = await setUpWebhook({ connectionId, holdedKey }, holded, deps);
   return { connectionId, webhookError: error };
 }

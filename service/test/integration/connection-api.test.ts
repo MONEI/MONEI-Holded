@@ -479,6 +479,29 @@ describe("POST /api/connection/webhook", () => {
     expect(await connections.get(connectionId)).toMatchObject({ webhookId, health: { webhook: "ok" } });
   });
 
+  // With no webhook and no invoice, a key of another Holded account is accepted: a Recreate with
+  // the old key must not store the old account's webhook as healthy next to the new key.
+  it("deletes the webhook it created and stores nothing when the Holded key is replaced meanwhile", async () => {
+    const { connectionId } = await seedConnection();
+    const webhookId = "6b1b000000000000000000cd";
+    const scope = holded("holded-seeded-key");
+    mockWebhookList(scope, []);
+    scope.post("/api/v2/webhooks").reply(async () => {
+      await connections.update(connectionId, { holdedKey: await secrets.encrypt("holded-other-account-key") });
+      return [201, { ...readFixture("webhook-create.json").body, id: webhookId, secret: "whsec_n" }];
+    });
+    const remove = scope.delete(`/api/v2/webhooks/${webhookId}`).reply(204);
+
+    const response = await call("POST", "/api/connection/webhook", { cookie: await buildCookie(connectionId) });
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      error: "The connection was disconnected or its Holded key was replaced. Try again.",
+    });
+    expect(remove.isDone()).toBe(true);
+    expect((await connections.get(connectionId))?.webhookId).toBeUndefined();
+  });
+
   // The webhook looked stale in the list, but its setup stored it before this request took the
   // connection's lock: deleting it would leave the stored webhook gone.
   it("keeps a listed webhook that its connection stored before the delete took the lock", async () => {
