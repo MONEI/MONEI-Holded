@@ -112,7 +112,7 @@ export function createHoldedClient({
       requestParsed(webhookSchema, "GET", `/webhooks/${encodeURIComponent(webhookId)}`),
     createWebhook: (url: string) =>
       requestParsed(createdWebhookSchema, "POST", "/webhooks", { url, events: WEBHOOK_EVENTS }),
-    // Spec only (never run): 204 with no body; nothing says the secret changes.
+    // Holded answers 204 with no body and keeps the webhook secret (live QA, holded-api-findings).
     async restoreWebhook(webhookId: string, url: string) {
       await request("PUT", `/webhooks/${encodeURIComponent(webhookId)}`, { url, events: WEBHOOK_EVENTS });
     },
