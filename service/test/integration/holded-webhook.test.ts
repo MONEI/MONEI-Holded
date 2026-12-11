@@ -344,6 +344,29 @@ describe("stale payment cancel", () => {
     expect(response.status).toBe(503);
   });
 
+  // The old key stays revoked; only the key stored now can cancel the old amount on a redelivery.
+  it("answers 503 when the merchant replaces the refused MONEI key during the event", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    const newKey = "pk_test_replacement_key";
+    const unauthorized = { status: "ERROR", statusCode: 401, message: "Unauthorized" };
+    nock(moneiApi)
+      .get(`/v1/payments/${paymentId}`)
+      .reply(async () => {
+        await connections.update(connectionId, { moneiKey: await secrets.encrypt(newKey) });
+        return [401, unauthorized];
+      });
+    nock(moneiApi).matchHeader("authorization", moneiKey).get("/v1/allowed-payment-methods").reply(401, unauthorized);
+    nock(moneiApi)
+      .matchHeader("authorization", newKey)
+      .get("/v1/allowed-payment-methods")
+      .reply(200, { accountId: "acct-holded-webhook", livemode: false, paymentMethods: ["card"] });
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(503);
+  });
+
   it("answers 503 while the invoice lock is held", async () => {
     const connectionId = await seedWebhookConnection();
     await seedInvoiceWithPayment(connectionId);

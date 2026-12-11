@@ -59,6 +59,18 @@ it("reads an invoice in dot format and returns amounts in cents", async () => {
   expect(mock.isDone()).toBe(true);
 });
 
+// Holded's spec types `draft` as boolean or null; a null must not block the read that books money.
+it.each([
+  ["an approved invoice", "invoice-partial.json", false],
+  ["a draft", "invoice-draft-dot.json", true],
+])("reads a null draft flag of %s from its document number", async (_case, fixture, draft) => {
+  nock(api)
+    .get(`/api/v2/invoices/${invoiceId}`)
+    .reply(200, { ...readFixture(fixture).body, draft: null });
+
+  await expect(createClient().getInvoice(invoiceId)).resolves.toMatchObject({ draft });
+});
+
 it.each([
   ["a month 429", "rate-limit-month.spec.json", { status: 429, kind: "monthLimit", retryAt: 1798761600000 }],
   ["a minute 429", "rate-limit-minute.spec.json", { status: 429, kind: "retryable", retryAt: undefined }],

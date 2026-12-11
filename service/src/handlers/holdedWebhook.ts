@@ -133,10 +133,12 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
 /**
  * MONEI's key authorizer also answers 401 when its account read fails, so one 401 does not prove a
  * revoked key: only a second refusal does. A 403 is the authorizer's policy, never a failed read.
+ * The check uses the stored key, which the merchant may have replaced since the first call.
  */
 async function isMoneiKeyRefused(ctx: AppContext, connection: Connection, deadline: Deadline) {
+  const current = (await ctx.connections.get(connection.connectionId)) ?? connection;
   try {
-    await (await ctx.openMoneiFor(connection, deadline)).getAllowed();
+    await (await ctx.openMoneiFor(current, deadline)).getAllowed();
     return false;
   } catch (error) {
     return error instanceof MoneiAuthError;

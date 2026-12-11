@@ -27,7 +27,7 @@ function toBookingView(booking: Booking) {
 export async function listInvoices(_request: Request, ctx: AppContext, connection: Connection) {
   const { connectionId } = connection;
   const [rows, unbooked, previous] = await Promise.all([
-    ctx.invoices.listRecent(connectionId, RECENT_INVOICES),
+    ctx.invoices.listLatestApproved(connectionId, RECENT_INVOICES),
     ctx.bookings.listUnbooked(connectionId),
     listPreviousConnections(ctx, connection),
   ]);

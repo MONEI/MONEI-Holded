@@ -249,6 +249,7 @@ describe("PUT /api/connection", () => {
   it("accepts a key that reads our newest invoice when our webhook is gone, and marks the webhook missing", async () => {
     const webhookId = "6b1b000000000000000000a4";
     const { connectionId } = await seedConnection({ webhook: { id: webhookId, secret: "whsec_n" } });
+    await connections.update(connectionId, { treasuryId: "507f1f77bcf86cd799439011" });
     await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");
     const scope = holded("holded-new-key");
     mockProbes(scope);
@@ -265,6 +266,31 @@ describe("PUT /api/connection", () => {
     const after = await connections.get(connectionId);
     expect(await secrets.decrypt(after?.holdedKey ?? "")).toBe("holded-new-key");
     expect(after?.health.webhook).toBe("missing");
+    // The invoice read proves the same company, so its treasury account stays.
+    expect(after?.treasuryId).toBe("507f1f77bcf86cd799439011");
+  });
+
+  // With no webhook to see and no invoice to read, the key may be of another Holded company:
+  // the old company's treasury id would go with every booking.
+  it.each([
+    ["removes the stored treasury account", undefined, undefined],
+    ["stores the treasury account sent with the key", "6b1b0000000000000000aa01", "6b1b0000000000000000aa01"],
+  ])("with the webhook missing and no invoice, %s", async (_case, treasuryId, expected) => {
+    const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000a6", secret: "whsec_t" } });
+    const stored = await connections.get(connectionId);
+    await connections.setHealth(connectionId, stored?.holdedKey ?? "", { webhook: "missing" });
+    await connections.update(connectionId, { treasuryId: "507f1f77bcf86cd799439011" });
+    const scope = holded("holded-unproven-key");
+    mockProbes(scope);
+    mockWebhookList(scope, []);
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { holdedKey: "holded-unproven-key", ...(treasuryId && { treasuryId }) },
+    });
+
+    expect(response.status).toBe(204);
+    expect((await connections.get(connectionId))?.treasuryId).toBe(expected);
   });
 
   // A 404 does not tell a deleted webhook from another company's key, and the old webhook may

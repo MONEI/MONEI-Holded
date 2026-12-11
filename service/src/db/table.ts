@@ -14,6 +14,11 @@ const indexes = {
     partitionKey: { name: "duePK", type: "string" },
     sortKey: { name: "dueSK", type: "string" },
   },
+  approved: {
+    type: "global",
+    partitionKey: { name: "approvedPK", type: "string" },
+    sortKey: { name: "approvedSK", type: "string" },
+  },
 } as const;
 
 export function createTable(

@@ -32,6 +32,10 @@ function getInvoiceKey(connectionId: string, invoiceId: string) {
   return { PK: getConnectionPartition(connectionId), SK: `${invoicePrefix}${invoiceId}` };
 }
 
+function getApprovedPartition(connectionId: string) {
+  return `APPROVED#${connectionId}`;
+}
+
 const existingInvoice = { attr: "PK" as const, exists: true };
 
 export function createInvoices(table: AppTable) {
@@ -56,6 +60,9 @@ export function createInvoices(table: AppTable) {
         readAt: number(),
       }).optional(),
       approvedAt: number(),
+      // `approved` index keys; the zero-padded sort key orders by approval time.
+      approvedPK: string(),
+      approvedSK: string(),
     }),
   });
 
@@ -94,12 +101,15 @@ export function createInvoices(table: AppTable) {
      * the fields the webhook owns and keeps the first approval time.
      */
     async upsertFromWebhook(connectionId: string, invoiceId: string, documentNumber: string) {
+      const now = Date.now();
       await entity
         .build(UpdateItemCommand)
         .item({
           ...getInvoiceKey(connectionId, invoiceId),
           documentNumber,
-          approvedAt: $get("approvedAt", Date.now()),
+          approvedAt: $get("approvedAt", now),
+          approvedPK: getApprovedPartition(connectionId),
+          approvedSK: $get("approvedSK", `${String(now).padStart(16, "0")}#${invoiceId}`),
         })
         .send();
     },
@@ -128,6 +138,19 @@ export function createInvoices(table: AppTable) {
     },
     async setCurrentPayment(connectionId: string, invoiceId: string, paymentId: string) {
       return updateExisting(connectionId, invoiceId, { paymentId });
+    },
+    /** Latest approved first: what the merchant just approved is what they need a link for. */
+    async listLatestApproved(connectionId: string, limit: number) {
+      const { Items = [] } = await table
+        .build(QueryCommand)
+        .entities(entity)
+        .query({ index: "approved", partition: getApprovedPartition(connectionId) })
+        .options({ reverse: true, limit })
+        .send();
+      return Items.map(({ PK: _partition, SK, approvedPK: _approvedPartition, approvedSK: _approvedSort, ...invoice }) => ({
+        invoiceId: SK.slice(invoicePrefix.length),
+        ...invoice,
+      }));
     },
     /** Newest first: Holded invoice ids are ObjectIds, which start with their creation time. */
     async listRecent(connectionId: string, limit: number) {

@@ -139,6 +139,10 @@ resources:
             AttributeType: S
           - AttributeName: dueSK
             AttributeType: S
+          - AttributeName: approvedPK
+            AttributeType: S
+          - AttributeName: approvedSK
+            AttributeType: S
         KeySchema:
           - AttributeName: PK
             KeyType: HASH
@@ -158,6 +162,14 @@ resources:
               - AttributeName: duePK
                 KeyType: HASH
               - AttributeName: dueSK
+                KeyType: RANGE
+            Projection:
+              ProjectionType: ALL
+          - IndexName: approved
+            KeySchema:
+              - AttributeName: approvedPK
+                KeyType: HASH
+              - AttributeName: approvedSK
                 KeyType: RANGE
             Projection:
               ProjectionType: ALL

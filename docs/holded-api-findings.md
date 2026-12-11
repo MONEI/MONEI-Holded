@@ -99,3 +99,4 @@ No real reply exists for these, so tests use a fixture whose name ends in `.spec
 - a non-empty `GET /treasury/accounts` (Task 10): the trial has no treasury account; `treasury-accounts.spec.json` is the spec example
 - a 429 (Task 9): `rate-limit-*.spec.json`, from the Holded rate-limit page
 - a disabled webhook (Task 14): `disable` from the spec
+- `draft: null` on `GET /invoices/{id}`: the spec types it `boolean | null`; every real reply had `true` or `false`. A null is read as draft only when `document_number` is null (approved invoices have a number).

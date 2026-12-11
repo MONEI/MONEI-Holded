@@ -91,32 +91,33 @@ const unproven =
  * A key of the same Holded company sees our webhook. When the webhook is gone (deleted in Holded,
  * or with a revoked key), it must read our newest invoice. A 404 does not tell a gone webhook
  * from another company, so with no invoice the key is refused while a webhook is stored; with
- * the webhook already known missing, no invoice means no links to protect.
+ * the webhook already known missing, no invoice means no links to protect, and the key may be
+ * of another company (`isCompanyProven: false`).
  */
 async function proveSameHoldedCompany(
   holded: HoldedClient,
   ctx: AppContext,
   connection: Connection,
-): Promise<{ error: string } | { isWebhookGone: boolean }> {
+): Promise<{ error: string } | { isWebhookGone: boolean; isCompanyProven: boolean }> {
   const { webhookId } = connection;
   const isWebhookExpected = webhookId !== undefined && connection.health.webhook !== "missing";
   if (isWebhookExpected) {
     try {
       await holded.getWebhook(webhookId);
-      return { isWebhookGone: false };
+      return { isWebhookGone: false, isCompanyProven: true };
     } catch (error) {
       if (!isHoldedNotFound(error)) throw error;
     }
   }
   const [newest] = await ctx.invoices.listRecent(connection.connectionId, 1);
-  if (!newest) return isWebhookExpected ? { error: unproven } : { isWebhookGone: true };
+  if (!newest) return isWebhookExpected ? { error: unproven } : { isWebhookGone: true, isCompanyProven: false };
   try {
     await holded.getInvoice(newest.invoiceId);
   } catch (error) {
     if (isHoldedNotFound(error)) return { error: otherCompany };
     throw error;
   }
-  return { isWebhookGone: true };
+  return { isWebhookGone: true, isCompanyProven: true };
 }
 
 export async function updateConnection(request: Request, ctx: AppContext, connection: Connection) {
@@ -126,6 +127,7 @@ export async function updateConnection(request: Request, ctx: AppContext, connec
   const { connectionId } = connection;
   const deadline = createRequestDeadline();
   let isWebhookGone = false;
+  let isCompanyProven = true;
   try {
     if (input.moneiKey) {
       const verified = await verifyMoneiKey(input.moneiKey, deadline);
@@ -140,7 +142,7 @@ export async function updateConnection(request: Request, ctx: AppContext, connec
       if (refusal) return fail(400, refusal.error);
       const proof = await proveSameHoldedCompany(holded, ctx, connection);
       if ("error" in proof) return fail(400, proof.error);
-      isWebhookGone = proof.isWebhookGone;
+      ({ isWebhookGone, isCompanyProven } = proof);
     }
   } catch (error) {
     return failUpstream("connection_update_failed", { connectionId }, error);
@@ -152,7 +154,8 @@ export async function updateConnection(request: Request, ctx: AppContext, connec
     {
       moneiKey: input.moneiKey && (await ctx.secrets.encrypt(input.moneiKey)),
       holdedKey,
-      treasuryId: input.treasuryId,
+      // Another company's treasury id would go with every booking.
+      treasuryId: input.treasuryId ?? (isCompanyProven ? undefined : null),
     },
     // A Recreate that stored a webhook since the proof read the connection used the old key's company.
     holdedKey ? { storedWebhookId: connection.webhookId ?? null } : {},

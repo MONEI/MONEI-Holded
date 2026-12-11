@@ -211,19 +211,20 @@ export function createConnections(table: AppTable) {
      * A new Holded key marks the key healthy; a new webhook marks the webhook healthy.
      * Unchanged when the connection is missing or disconnected, when `storedHoldedKey` is set
      * and the stored Holded key ciphertext is no longer it, or when `storedWebhookId` is set and
-     * the stored webhook id is no longer it (`null`: no webhook is stored).
+     * the stored webhook id is no longer it (`null`: no webhook is stored). A `null` treasuryId
+     * removes it.
      */
     async update(
       connectionId: string,
       fields: {
         moneiKey?: string;
         holdedKey?: string;
-        treasuryId?: string;
+        treasuryId?: string | null;
         webhook?: { id: string; secret: string };
       },
       { storedHoldedKey, storedWebhookId }: { storedHoldedKey?: string; storedWebhookId?: string | null } = {},
     ) {
-      const { webhook, ...keys } = fields;
+      const { webhook, treasuryId, ...keys } = fields;
       const storedWebhookCondition =
         storedWebhookId === null
           ? [{ attr: "webhookId" as const, exists: false }]
@@ -236,6 +237,7 @@ export function createConnections(table: AppTable) {
           .item({
             ...getConnectionKey(connectionId),
             ...keys,
+            treasuryId: treasuryId === null ? $remove() : treasuryId,
             ...(webhook && { webhookId: webhook.id, webhookSecret: webhook.secret }),
             ...((keys.holdedKey || webhook) && {
               health: buildHealthUpdate({

@@ -105,7 +105,8 @@ export const invoiceSchema = z
     language: z.string().nullable(),
     // Kept as text: an unknown status must not block the read that books money already received.
     status: z.string(),
-    draft: z.boolean(),
+    // The spec allows null; no response has shown it. An approved invoice has a number.
+    draft: z.boolean().nullish(),
     payments_pending: amount,
     payments_detail: z.array(z.object({ id: z.string(), amount })),
   })
@@ -116,7 +117,7 @@ export const invoiceSchema = z
     currency: invoice.currency,
     language: invoice.language ?? undefined,
     status: invoice.status,
-    draft: invoice.draft,
+    draft: invoice.draft ?? invoice.document_number === null,
     pendingAmount: invoice.payments_pending,
     payments: invoice.payments_detail,
   }));

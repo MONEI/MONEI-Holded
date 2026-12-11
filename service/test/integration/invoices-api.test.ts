@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { BookingFields } from "../../src/db/bookings.ts";
 import { createAppContext } from "../../src/handlers/context.ts";
 import { runSweep } from "../../src/handlers/sweep.ts";
@@ -44,6 +44,18 @@ it("lists only the session connection's invoices, each with a working pay link",
   expect(listing.invoices.map(({ documentNumber }) => documentNumber)).toEqual(["F-OWN-1"]);
   const page = await call("GET", new URL(listing.invoices[0]?.payUrl ?? "").pathname, { origin: undefined });
   expect(await page.text()).toContain("F-OWN-1");
+});
+
+// Holded ids order by creation: an old draft approved after 50 newer invoices must still show.
+it("lists the latest approved invoice first, whatever its creation order", async () => {
+  const { connectionId } = await seedConnection();
+  await invoices.upsertFromWebhook(connectionId, "6b1ae180e4b5de4de4028db2", "F-CREATED-LATER");
+  vi.setSystemTime(now + 60_000);
+  await invoices.upsertFromWebhook(connectionId, "6b1ae180e4b5de4de4028db1", "F-APPROVED-LATER");
+
+  const { listing } = await list(connectionId);
+
+  expect(listing.invoices.map(({ documentNumber }) => documentNumber)).toEqual(["F-APPROVED-LATER", "F-CREATED-LATER"]);
 });
 
 it("lists a failed booking with its Holded status, on its invoice and among the unbooked", async () => {

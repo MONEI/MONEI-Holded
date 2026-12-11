@@ -58,12 +58,12 @@ Holded refuses a second webhook for an event that another integration already re
 
 The connector encrypts the saved keys. A session lasts 12 hours. To sign in again, enter the Holded API key or a `pk_` MONEI key of the connection.
 
-In **Settings**, you can select the Holded treasury account for recorded payments (you can change it later, but not clear it), replace the Holded key (it must belong to the same Holded account; if Holded cannot show the connector's webhook to the new key and the connection has no invoice yet, disconnect and connect again), replace the MONEI key (it must belong to the same MONEI account and mode), or select **Reconnect with MONEI**.
+In **Settings**, you can select the Holded treasury account for recorded payments (you can change it later, but not clear it), replace the Holded key (it must belong to the same Holded account; if Holded cannot show the connector's webhook to the new key and the connection has no invoice yet, disconnect and connect again; if the webhook is already marked missing and there is no invoice, the key is accepted and the treasury account goes back to the Holded default), replace the MONEI key (it must belong to the same MONEI account and mode), or select **Reconnect with MONEI**.
 
 ## Take payments
 
 1. Approve an EUR invoice in Holded.
-2. On the connector page, find the invoice in **Invoices**. The list shows the 50 most recent approved invoices.
+2. On the connector page, find the invoice in **Invoices**. The list shows the 50 most recently approved invoices.
 3. Select **Copy link**. Paste the link into your own email or message to the customer. The connector sends no email.
 
 The link does not expire. It shows the invoice number and a **Pay** button. Opening the link makes no Holded or MONEI call. When the customer presses **Pay**, the connector reads the open amount of the invoice in Holded and opens the MONEI payment page for that amount. Payments that you record in Holded by other means reduce the open amount. If the payment fails or the customer cancels, they come back to the link and can pay again.
