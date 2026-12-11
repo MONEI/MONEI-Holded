@@ -298,16 +298,21 @@ function SettingsPanel({
 }) {
   const [treasuries, setTreasuries] = useState<{ id: string; name: string }[]>();
 
-  useEffect(() => {
-    void request("treasuries")
+  function loadTreasuries() {
+    return request("treasuries")
       .then(async (response) => setTreasuries(((await response.json()) as { treasuries: { id: string; name: string }[] }).treasuries))
       .catch(() => setTreasuries([]));
+  }
+
+  useEffect(() => {
+    void loadTreasuries();
   }, []);
 
-  function update(body: Record<string, string>, done: string) {
+  function update(body: Record<string, string>, done: string, after?: () => Promise<void>) {
     void run(async () => {
       await request("connection", { method: "PUT", body });
       await onChanged();
+      await after?.();
     }, done);
   }
 
@@ -341,7 +346,8 @@ function SettingsPanel({
         name="holdedKey"
         submitLabel="Replace Holded key"
         busy={busy}
-        onSubmit={async (holdedKey) => update({ holdedKey }, "Holded API key replaced.")}
+        // A key of another company may come with its own treasury accounts.
+        onSubmit={async (holdedKey) => update({ holdedKey }, "Holded API key replaced.", loadTreasuries)}
       />
       <div className="actions">
         <button type="button" disabled={busy} onClick={() => void run(() => startConnect({}))}>
