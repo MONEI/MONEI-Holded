@@ -1,6 +1,6 @@
 import { type CreatePaymentRequest, Monei } from "@monei-js/node-sdk";
 import { z } from "zod";
-import { Deadline } from "../deadline.ts";
+import type { Deadline } from "../deadline.ts";
 import { MoneiAuthError, readMoneiHttpStatus } from "./errors.ts";
 import { buildMoneiUserAgent } from "./userAgent.ts";
 
@@ -17,7 +17,7 @@ async function callMonei<T>(request: () => Promise<T>): Promise<T> {
 }
 
 // One client per request, so its calls share the request's deadline.
-export function createMoneiClient(key: string, deadline = new Deadline()) {
+export function createMoneiClient(key: string, deadline: Deadline) {
   const monei = new Monei(key, { userAgent: buildMoneiUserAgent(), maxRedirects: 0 });
   const transforms = monei.client.defaults.transformResponse ?? [];
   monei.client.defaults.transformResponse = [

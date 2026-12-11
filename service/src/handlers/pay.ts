@@ -2,6 +2,7 @@ import { ApiException, type Payment, type PaymentCustomer } from "@monei-js/node
 import { z } from "zod";
 import { bookPayment, readBookingFields } from "../booking/book.ts";
 import type { Deadline } from "../deadline.ts";
+import type { HoldedClient } from "../holded/client.ts";
 import type { HoldedContact } from "../holded/schemas.ts";
 import { HoldedError } from "../holded/schemas.ts";
 import { type PageLanguage, pickPageLanguage } from "../language.ts";
@@ -34,6 +35,15 @@ function toCustomer(contact: HoldedContact): PaymentCustomer | undefined {
   if (contact.email && email.safeParse(contact.email).success) customer.email = contact.email;
   if (contact.name && !/[<>]/.test(contact.name)) customer.name = contact.name;
   return Object.keys(customer).length ? customer : undefined;
+}
+
+async function readCustomer(holded: HoldedClient, contactId: string) {
+  try {
+    return toCustomer(await holded.getContact(contactId));
+  } catch (error) {
+    if (error instanceof HoldedError && error.status === 404) return undefined;
+    throw error;
+  }
 }
 
 function redirectToPayment(payment: Payment, language: PageLanguage) {
@@ -181,14 +191,7 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
         const read = await holded.getInvoice(invoiceId);
         invoice = read;
         contactId = read.contactId;
-        await ctx.invoices.setHoldedRead(connectionId, invoiceId, {
-          pendingAmount: read.pendingAmount,
-          currency: read.currency,
-          status: read.status,
-          draft: read.draft,
-          readAt: Date.now(),
-          language: read.language,
-        });
+        await ctx.invoices.setHoldedRead(connectionId, invoiceId, { invoice: read, seenChanges: row.holdedChanges });
         language = pickPageLanguage({ invoiceLanguage: read.language, acceptLanguage: request.acceptLanguage });
       } catch (error) {
         if (!(error instanceof HoldedError) || error.status !== 404) throw error;
@@ -207,7 +210,7 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
         if (payment.status === "PENDING") return renderPayPage(language, { kind: "inProgress" });
         action = decidePayAction({ invoice, payment, booking, now });
       } else {
-        action = action === "replace" ? "create" : "nothingPending";
+        action = decidePayAction({ invoice, payment: { status: "CANCELED", amount: payment.amount }, booking, now });
       }
     }
 
@@ -215,7 +218,7 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
       case "reuse":
         return payment ? redirectToPayment(payment, language) : renderPayPage(language, { kind: "inProgress" });
       case "create":
-        return await createInvoicePayment(ctx, monei, { ...request, language, invoice, contactId, holded });
+        return await createMoneiPayment(ctx, monei, { ...request, language, invoice, contactId, holded });
       case "book":
         if (payment) await book(payment);
         return renderPayPage(language, { kind: "thanks" });
@@ -235,7 +238,7 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
   }
 }
 
-async function createInvoicePayment(
+async function createMoneiPayment(
   ctx: AppContext,
   monei: MoneiClient,
   {
@@ -247,11 +250,12 @@ async function createInvoicePayment(
     invoice,
     contactId,
     holded,
-  }: PayRequest & { invoice: PayInvoice; contactId?: string; holded: ReturnType<AppContext["openHolded"]> },
+  }: PayRequest & { invoice: PayInvoice; contactId?: string; holded: HoldedClient },
 ) {
   const { connectionId } = connection;
-  // A cached invoice read has no contact: the hosted page asks the buyer.
-  const customer = contactId ? toCustomer(await holded.getContact(contactId)) : undefined;
+  // A cached invoice read has no contact, and a merchant may delete the contact of an approved
+  // invoice: the hosted page asks the buyer.
+  const customer = contactId ? await readCustomer(holded, contactId) : undefined;
   const payUrl = buildPayUrl(ctx, token);
   let payment: Payment;
   try {

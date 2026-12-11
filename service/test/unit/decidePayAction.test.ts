@@ -20,6 +20,7 @@ it.each<[string, PayInvoice, { status: string; amount: number } | undefined, Pay
   ["cancelled with a PENDING payment", { ...open, status: "cancelled" }, { status: "PENDING", amount: 12100 }, undefined, "cancelOnly"],
   ["pending 0", { ...open, pendingAmount: 0, status: "partial" }, undefined, undefined, "nothingPending"],
   ["non-EUR", { ...open, currency: "USD" }, undefined, undefined, "contactMerchant"],
+  ["non-EUR with a PENDING payment", { ...open, currency: "USD" }, { status: "PENDING", amount: 12100 }, undefined, "cancelOnly"],
   ["no payment", open, undefined, undefined, "create"],
   ["PENDING, same amount", open, { status: "PENDING", amount: 12100 }, undefined, "reuse"],
   ["PENDING, other amount", open, { status: "PENDING", amount: 10000 }, undefined, "replace"],

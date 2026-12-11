@@ -9,7 +9,7 @@ import { isFinishedUnpaid, isPayableAt } from "../pay/decide.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
 import type { Connection } from "./session.ts";
 
-const connectionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const connectionIdSchema = z.uuid();
 
 const eventBody = z.object({
   id: z.string().regex(/^[a-f0-9]{24}$/),
@@ -35,7 +35,7 @@ function parseJson(text: string): unknown {
  * it does not need to see again, so Holded never disables the webhook over an event we ignore.
  */
 export async function receiveHoldedWebhook(request: Request, ctx: AppContext, connectionId: string) {
-  const connection = connectionIdPattern.test(connectionId)
+  const connection = connectionIdSchema.safeParse(connectionId).success
     ? await ctx.connections.get(connectionId)
     : undefined;
   if (!connection || connection.disconnectedAt !== undefined) return new Response("Not found", { status: 404 });
@@ -95,7 +95,8 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
     lock = await ctx.locks.take(connectionId, invoiceId);
     if (!lock) return respondRetryLater();
     // A pay POST that finished before the lock set another payment from an older invoice read.
-    if ((await ctx.invoices.get(connectionId, invoiceId))?.paymentId !== paymentId) return respondRetryLater();
+    const locked = await ctx.invoices.get(connectionId, invoiceId);
+    if (locked?.paymentId !== paymentId) return respondRetryLater();
     if (payment?.status !== "PENDING" || !paymentId) return respondOk();
 
     let invoice: HoldedInvoice | undefined;
@@ -113,14 +114,7 @@ async function cancelStalePayment(ctx: AppContext, connection: Connection, invoi
       }
     }
     if (invoice) {
-      await ctx.invoices.setHoldedRead(connectionId, invoiceId, {
-        pendingAmount: invoice.pendingAmount,
-        currency: invoice.currency,
-        status: invoice.status,
-        draft: invoice.draft,
-        readAt: Date.now(),
-        language: invoice.language,
-      });
+      await ctx.invoices.setHoldedRead(connectionId, invoiceId, { invoice, seenChanges: locked?.holdedChanges });
       if (isPayableAt(invoice, payment.amount)) return respondOk();
     }
 

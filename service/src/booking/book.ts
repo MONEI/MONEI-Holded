@@ -1,5 +1,5 @@
 import type { Payment } from "@monei-js/node-sdk";
-import { type BookingFields, QUIET_PERIOD_MS } from "../db/bookings.ts";
+import { type Booking, type BookingFields, QUIET_PERIOD_MS } from "../db/bookings.ts";
 import type { Deadline } from "../deadline.ts";
 import type { AppContext } from "../handlers/context.ts";
 import type { Connection } from "../handlers/session.ts";
@@ -10,12 +10,10 @@ import { MoneiAuthError } from "../monei/errors.ts";
 import { isPaidStatus } from "../pay/decide.ts";
 import { toMadridDate } from "./madridDate.ts";
 
-// About 3 days of retries for a Holded outage; a month 429 or a Holded 401 spends none.
+// About 4 days (91.75 h) of retries for a Holded outage; a month 429 or a Holded 401 spends none.
 const RETRY_BASE_MS = 15 * 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 const MAX_ATTEMPTS = 20;
-
-type Booking = NonNullable<Awaited<ReturnType<AppContext["bookings"]["get"]>>>;
 
 /**
  * The booking of a paid payment, or undefined when it is not paid. A first sight as SUCCEEDED
@@ -93,7 +91,7 @@ async function postOnce(ctx: AppContext, connection: Connection, booking: Bookin
     const known = new Set(booking.knownPaymentIds ?? []);
     const landed = invoice.payments.find(({ id, amount }) => !known.has(id) && amount === booking.amount);
     if (landed) {
-      await markBooked(ctx, connection, paymentId, landed.id);
+      await markBooked(ctx, connection, booking, landed.id);
       return;
     }
   }
@@ -119,11 +117,14 @@ async function postOnce(ctx: AppContext, connection: Connection, booking: Bookin
     description: buildDescription(connection, paymentId, booking.method),
     treasuryId: connection.treasuryId,
   });
-  await markBooked(ctx, connection, paymentId);
+  await markBooked(ctx, connection, booking);
 }
 
-async function markBooked(ctx: AppContext, connection: Connection, paymentId: string, holdedPaymentId?: string) {
+async function markBooked(ctx: AppContext, connection: Connection, booking: Booking, holdedPaymentId?: string) {
+  const { paymentId, invoiceId } = booking;
   await ctx.bookings.markBooked(connection.connectionId, paymentId, holdedPaymentId);
+  // The cached read still asks for the booked amount; with no Holded webhook nothing else drops it.
+  await ctx.invoices.dropHoldedRead(connection.connectionId, invoiceId);
   // Holded just accepted this key; a key replaced meanwhile keeps its own health.
   await ctx.connections.setHealth(connection.connectionId, connection.holdedKey, { holdedKey: "ok" });
   log("info", "booking_booked", { connectionId: connection.connectionId, paymentId, holdedPaymentId });
@@ -156,8 +157,8 @@ async function recordFailure(ctx: AppContext, connection: Connection, booking: B
     return;
   }
 
-  // Holded retryable, and failures that are not a Holded answer (a 2xx that fails the schema,
-  // the MONEI read, the table): retried, so a row never stays due forever.
+  // Holded retryable (an outage, or a 2xx body we cannot read), and failures that are not a
+  // Holded answer (the MONEI read, the table): retried, so a row never stays due forever.
   const holdedStatus = error instanceof HoldedError ? error.status : undefined;
   if (booking.attempts + 1 >= MAX_ATTEMPTS) {
     await ctx.bookings.markFailed(connectionId, paymentId, holdedStatus);

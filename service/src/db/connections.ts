@@ -44,6 +44,14 @@ function getGuardKey(moneiAccountId: string) {
   return { PK: `ACCT#${moneiAccountId}`, SK: "CONN" };
 }
 
+const previousPrefix = "PREV#";
+
+// Kept next to the guard, which the disconnect deletes: lists an account's earlier connections
+// without reading every connection.
+function getPreviousKey(moneiAccountId: string, connectionId: string) {
+  return { PK: `ACCT#${moneiAccountId}`, SK: `${previousPrefix}${connectionId}` };
+}
+
 const activeConnection = {
   and: [
     { attr: "PK" as const, exists: true },
@@ -92,6 +100,12 @@ export function createConnections(table: AppTable) {
     timestamps: false,
     schema: item({ PK: string().key(), SK: string().key(), connectionId: string() }),
   });
+  const previous = new Entity({
+    name: "PreviousConnection",
+    table,
+    timestamps: false,
+    schema: item({ PK: string().key(), SK: string().key(), connectionId: string() }),
+  });
   const anyItem = new Entity({
     name: "ConnectionItem",
     table,
@@ -117,6 +131,19 @@ export function createConnections(table: AppTable) {
         .options({ consistent: true })
         .send();
       return Item && (await get(Item.connectionId));
+    },
+    /** The disconnected connections of a MONEI account that are not purged yet. */
+    async listPrevious(moneiAccountId: string) {
+      const { Items = [] } = await table
+        .build(QueryCommand)
+        .entities(previous)
+        .query({ partition: `ACCT#${moneiAccountId}`, range: { beginsWith: previousPrefix } })
+        .options({ consistent: true, maxPages: Infinity })
+        .send();
+      const connections = await Promise.all(Items.map(({ connectionId }) => get(connectionId)));
+      return connections.filter(
+        (connection): connection is NonNullable<typeof connection> => connection?.disconnectedAt !== undefined,
+      );
     },
     async list() {
       const { Items = [] } = await table
@@ -227,6 +254,9 @@ export function createConnections(table: AppTable) {
             .build(DeleteTransaction)
             .key(getGuardKey(connection.moneiAccountId))
             .options({ condition: { attr: "connectionId", eq: connectionId } }),
+          previous
+            .build(PutTransaction)
+            .item({ ...getPreviousKey(connection.moneiAccountId, connectionId), connectionId }),
         );
         return "written" as const;
       } catch (error) {
@@ -277,6 +307,8 @@ export function createConnections(table: AppTable) {
 
       const isOnlyConnectionLeft = LastEvaluatedKey === undefined && keys.length === Items.length - 1;
       if (!isOnlyConnectionLeft) return "more" as const;
+      // Before the CONN item, which a failed run needs to find this connection again.
+      await previous.build(DeleteItemCommand).key(getPreviousKey(connection.moneiAccountId, connectionId)).send();
       await entity
         .build(DeleteItemCommand)
         .key(getConnectionKey(connectionId))

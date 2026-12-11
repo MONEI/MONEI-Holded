@@ -4,7 +4,7 @@ const RESPONSE_RESERVE_MS = 1_000;
 export class Deadline {
   private readonly endsAt: number;
 
-  constructor(budgetMs = 15_000) {
+  constructor(budgetMs: number) {
     this.endsAt = performance.now() + budgetMs;
   }
 

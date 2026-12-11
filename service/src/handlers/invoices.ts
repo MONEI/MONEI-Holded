@@ -1,3 +1,4 @@
+import type { Booking } from "../db/bookings.ts";
 import { respondJson } from "../http/respond.ts";
 import type { AppContext } from "./context.ts";
 import { buildPayUrl } from "./pay.ts";
@@ -5,8 +6,6 @@ import type { Connection } from "./session.ts";
 import { MAX_RETENTION_MS } from "./sweep.ts";
 
 const RECENT_INVOICES = 50;
-
-type Booking = NonNullable<Awaited<ReturnType<AppContext["bookings"]["get"]>>>;
 
 // Named fields only: no key, secret or ciphertext leaves this view.
 function toBookingView(booking: Booking) {
@@ -18,7 +17,6 @@ function toBookingView(booking: Booking) {
     paidAt: booking.paidAt,
     holdedStatus: booking.holdedStatus,
     waitingFor: booking.waitingFor,
-    nextAttemptAt: booking.nextAttemptAt,
   };
 }
 
@@ -31,7 +29,7 @@ export async function listInvoices(_request: Request, ctx: AppContext, connectio
   const { connectionId } = connection;
   const [rows, unbooked, previous] = await Promise.all([
     ctx.invoices.listRecent(connectionId, RECENT_INVOICES),
-    ctx.bookings.listByState(connectionId, ["toBook", "failed"]),
+    ctx.bookings.listUnbooked(connectionId),
     listPreviousConnections(ctx, connection),
   ]);
   const invoices = await Promise.all(
@@ -50,16 +48,14 @@ export async function listInvoices(_request: Request, ctx: AppContext, connectio
 }
 
 async function listPreviousConnections(ctx: AppContext, connection: Connection) {
-  const earlier = (await ctx.connections.list()).filter(
-    (other) => other.disconnectedAt !== undefined && other.moneiAccountId === connection.moneiAccountId,
-  );
+  const earlier = await ctx.connections.listPrevious(connection.moneiAccountId);
   const views = await Promise.all(
     earlier.map(async (other) => ({
       connectionId: other.connectionId,
       disconnectedAt: other.disconnectedAt,
       // The latest purge date: one with unbooked rows is purged 90 days after the disconnect.
       purgeBy: (other.disconnectedAt ?? 0) + MAX_RETENTION_MS,
-      bookings: (await ctx.bookings.listByState(other.connectionId, ["toBook", "failed"])).map(toBookingView),
+      bookings: (await ctx.bookings.listUnbooked(other.connectionId)).map(toBookingView),
     })),
   );
   return views.filter(({ bookings }) => bookings.length > 0);

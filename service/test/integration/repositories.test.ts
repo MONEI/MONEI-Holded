@@ -20,12 +20,12 @@ async function connect(moneiAccountId: string) {
   return connectionId;
 }
 
-async function countPartition(connectionId: string) {
+async function countPartition(partition: string) {
   const { Count } = await client.send(
     new QueryCommand({
       TableName: table.getName(),
       KeyConditionExpression: "PK = :pk",
-      ExpressionAttributeValues: { ":pk": `CONN#${connectionId}` },
+      ExpressionAttributeValues: { ":pk": partition },
       ConsistentRead: true,
       Select: "COUNT",
     }),
@@ -50,7 +50,8 @@ describe("connections", () => {
 
   it("purges a disconnected connection in batches and deletes the CONN item last", async () => {
     const connectionId = await connect("acct-purge");
-    await expect(connections.purgeBatch(connectionId, 500)).rejects.toThrow();
+    await expect(connections.purgeBatch(connectionId, 500)).rejects.toThrow("Refusing to purge an active connection");
+    expect(await connections.get(connectionId)).toMatchObject({ connectionId });
     await connections.disconnect(connectionId);
 
     // 600 items sort before CONN and 600 after, so the CONN item sits mid-partition.
@@ -79,7 +80,9 @@ describe("connections", () => {
     }
 
     expect(results).toEqual(["more", "more", "done"]);
-    expect(await countPartition(connectionId)).toBe(0);
+    expect(await countPartition(`CONN#${connectionId}`)).toBe(0);
+    // The account's "Previous connection" entry goes with it.
+    expect(await countPartition("ACCT#acct-purge")).toBe(0);
   }, 120_000);
 
   it("ignores a health result for a Holded key that was replaced meanwhile", async () => {
@@ -114,12 +117,8 @@ it("keeps the current payment and language when an approve event comes again", a
   await invoices.upsertFromWebhook("conn-inv", "inv-1", "F-2026-001");
   await invoices.setCurrentPayment("conn-inv", "inv-1", "pay-1");
   await invoices.setHoldedRead("conn-inv", "inv-1", {
-    pendingAmount: 12100,
-    currency: "eur",
-    status: "pending",
-    draft: false,
-    readAt: 1,
-    language: "fr",
+    invoice: { pendingAmount: 12100, currency: "eur", status: "pending", draft: false, language: "fr" },
+    seenChanges: undefined,
   });
 
   await invoices.upsertFromWebhook("conn-inv", "inv-1", "F-2026-001");
@@ -177,7 +176,7 @@ describe("bookings", () => {
     ]);
   });
 
-  it("lists only this connection's toBook rows that are due now, and open rows by state", async () => {
+  it("lists only this connection's toBook rows that are due now, and its unbooked rows", async () => {
     for (const paymentId of ["pay-due", "pay-later", "pay-booked", "pay-failed", "pay-skipped"]) {
       await bookings.markToBook("conn-due", paymentId, booking);
     }
@@ -190,7 +189,7 @@ describe("bookings", () => {
     const due = await bookings.listDue("conn-due", Date.now(), 20);
 
     expect(due.map(({ paymentId }) => paymentId)).toEqual(["pay-due"]);
-    const open = await bookings.listByState("conn-due", ["toBook", "failed"]);
+    const open = await bookings.listUnbooked("conn-due");
     expect(open.map(({ paymentId }) => paymentId).sort()).toEqual([
       "pay-due",
       "pay-failed",

@@ -1,11 +1,13 @@
 import { createHmac, randomUUID } from "node:crypto";
 import nock from "nock";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createLocks } from "../../src/db/locks.ts";
+import { createPayLinks } from "../../src/payLink.ts";
 import { holded, moneiApi, readFixture, useApiServer } from "./apiServer.ts";
 
-const { table, call, seedConnection, connections, invoices } = useApiServer();
+const { table, call, seedConnection, connections, invoices, secrets } = useApiServer();
 const locks = createLocks(table);
+const payLinks = createPayLinks(secrets);
 
 type WebhookFixture = { headers: Record<string, string>; body: string; secret?: string };
 const readWebhook = (name: string) => readFixture(`webhooks/${name}`) as unknown as WebhookFixture;
@@ -182,11 +184,8 @@ describe("stale payment cancel", () => {
     const connectionId = await seedWebhookConnection();
     await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");
     await invoices.setHoldedRead(connectionId, invoiceId, {
-      pendingAmount: 123456,
-      currency: "EUR",
-      status: "pending",
-      draft: false,
-      readAt: Date.now(),
+      invoice: { pendingAmount: 123456, currency: "EUR", status: "pending", draft: false },
+      seenChanges: undefined,
     });
 
     const response = await send(connectionId, update());
@@ -274,6 +273,47 @@ describe("stale payment cancel", () => {
     expect(response.status).toBe(503);
   });
 
+  it("keeps a pay POST from caching a Holded read that an update arrived after", async () => {
+    const connectionId = await seedWebhookConnection();
+    await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");
+    const token = await payLinks.createPayToken({ connectionId, invoiceId });
+    let webhookStatus: number | undefined;
+    // Holded answers the POST's read, then the update lands before the POST writes the cache.
+    holded(holdedKey)
+      .get(`/api/v2/invoices/${invoiceId}`)
+      .reply(async () => {
+        webhookStatus = (await send(connectionId, update())).status;
+        return [200, { ...readFixture("invoice-partial.json").body, status: "cancelled" }];
+      });
+
+    const response = await call("POST", `/api/pay/${token}`, {
+      rawBody: "",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      origin: undefined,
+    });
+
+    expect(response.status).toBe(200);
+    expect(webhookStatus).toBe(503);
+    expect((await invoices.get(connectionId, invoiceId))?.holded).toBeUndefined();
+  });
+
+  // A 503 would make Holded redeliver until it disables the webhook; the one alarm reads critical lines.
+  it("answers 200 and logs critical when MONEI refuses the key on the payment read", async () => {
+    const connectionId = await seedWebhookConnection();
+    await seedInvoiceWithPayment(connectionId);
+    nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(401, { status: "ERROR", statusCode: 401, message: "Unauthorized" });
+    const logs = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const response = await send(connectionId, update());
+
+    expect(response.status).toBe(200);
+    const levels = logs.mock.calls
+      .map(([line]) => JSON.parse(String(line)) as { level: string; event: string })
+      .filter(({ event }) => event === "stale_payment_check_failed")
+      .map(({ level }) => level);
+    expect(levels).toEqual(["critical"]);
+  });
+
   it("answers 503 while the invoice lock is held", async () => {
     const connectionId = await seedWebhookConnection();
     await seedInvoiceWithPayment(connectionId);
@@ -299,6 +339,16 @@ describe("stale payment cancel", () => {
 });
 
 describe("authentication", () => {
+  // After a failed webhook step the connection has no secret; decrypting nothing must not answer 500.
+  it("answers 401 to a signed event for a connection with no stored webhook secret and writes nothing", async () => {
+    const { connectionId } = await seedConnection({ holdedKey, moneiKey });
+
+    const response = await send(connectionId, readWebhook("invoice-approve.json"));
+
+    expect(response.status).toBe(401);
+    expect(await invoices.get(connectionId, invoiceId)).toBeUndefined();
+  });
+
   it("answers 401 to a bad signature and writes nothing", async () => {
     const connectionId = await seedWebhookConnection();
     const { headers, body } = readWebhook("invoice-approve.json");

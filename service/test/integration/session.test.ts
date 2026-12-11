@@ -6,6 +6,7 @@ import {
   mockAllowed,
   mockWebhookList,
   moneiApi,
+  readFixture,
   useApiServer,
 } from "./apiServer.ts";
 
@@ -59,6 +60,29 @@ it("refuses a Holded key whose webhook has our URL for the victim's connection b
   const response = await call("POST", "/api/session", { body: { holdedKey: "holded-attacker-key" } });
 
   expect(response.status).toBe(401);
+  expect(response.headers.get("set-cookie")).toBeNull();
+});
+
+// A wrong key must read as a wrong key, not as "no connection" or an outage.
+it("refuses a Holded key that Holded refuses", async () => {
+  const { status, body } = readFixture("error-invalid-key.json");
+  holded("holded-revoked-key").get("/api/v2/webhooks").reply(status, body);
+
+  const response = await call("POST", "/api/session", { body: { holdedKey: "holded-revoked-key" } });
+
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: "Holded refused the API key." });
+});
+
+it("refuses a valid MONEI key whose account has no active connection", async () => {
+  const { connectionId, moneiAccountId } = await seedConnection();
+  await connections.disconnect(connectionId);
+  mockAllowed(moneiAccountId);
+
+  const response = await call("POST", "/api/session", { body: { moneiKey: "pk_test_disconnected_account" } });
+
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: "No connection uses this API key." });
   expect(response.headers.get("set-cookie")).toBeNull();
 });
 

@@ -6,7 +6,7 @@ import { MoneiAuthError, readMoneiHttpStatus } from "../monei/errors.ts";
 import { createMoneiClient } from "../monei/client.ts";
 import { type AppContext, createRequestDeadline } from "./context.ts";
 
-const connectionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const connectionIdSchema = z.uuid();
 const callbackBody = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) });
 
 const respond = (status: number) => new Response(null, { status });
@@ -18,7 +18,7 @@ const respond = (status: number) => new Response(null, { status });
  * payment or to store the booking marker answers non-2xx. A Holded failure stays in the marker.
  */
 export async function receiveMoneiCallback(request: Request, ctx: AppContext, connectionId: string) {
-  const connection = connectionIdPattern.test(connectionId)
+  const connection = connectionIdSchema.safeParse(connectionId).success
     ? await ctx.connections.get(connectionId)
     : undefined;
   if (!connection) return respond(204);

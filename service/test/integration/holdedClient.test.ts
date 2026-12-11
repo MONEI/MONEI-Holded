@@ -16,7 +16,7 @@ function readFixture(name: string): Fixture {
   return JSON.parse(readFileSync(new URL(`../fixtures/holded/${name}`, import.meta.url), "utf8"));
 }
 
-function createClient(deadline?: Deadline) {
+function createClient(deadline = new Deadline(20_000)) {
   return createHoldedClient({ apiKey, baseUrl: api, userAgent, deadline });
 }
 
@@ -66,6 +66,8 @@ it.each([
   // Real reply to a made-up key; a revoked key was not seen (Task 9).
   ["a 401", "error-invalid-key.json", { status: 401, kind: "unauthorized" }],
 ])("classifies %s", async (_case, fixture, expected) => {
+  // Before the month reset of the fixture.
+  vi.spyOn(Date, "now").mockReturnValue(1_796_000_000_000);
   replyWith(nock(api).get(`/api/v2/invoices/${invoiceId}`), fixture);
 
   await expect(createClient().getInvoice(invoiceId)).rejects.toMatchObject({ name: "HoldedError", ...expected });
@@ -79,6 +81,30 @@ it.each([
   nock(api).get(`/api/v2/invoices/${invoiceId}`).reply(status, body);
 
   await expect(createClient().getInvoice(invoiceId)).rejects.toMatchObject({ status, kind });
+});
+
+// A reset in the past would make a booking retry the month block on every sweep.
+it("ignores a month 429 reset that is not in the future", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_796_000_000_000);
+  nock(api)
+    .get(`/api/v2/invoices/${invoiceId}`)
+    .reply(429, { status: 429 }, { "x-ratelimit-window": "month", "x-ratelimit-reset": "3600" });
+
+  await expect(createClient().getInvoice(invoiceId)).rejects.toMatchObject({ kind: "monthLimit", retryAt: undefined });
+});
+
+// The routes answer a HoldedError with 502 or 503; any other error is a bare 500.
+it.each([
+  ["a body that is not JSON", "<html><body>Maintenance</body></html>"],
+  ["a body of another shape", { id: invoiceId }],
+])("turns a 200 with %s into a retryable Holded error", async (_case, body) => {
+  nock(api).get(`/api/v2/invoices/${invoiceId}`).reply(200, body);
+
+  await expect(createClient().getInvoice(invoiceId)).rejects.toMatchObject({
+    name: "HoldedError",
+    status: 200,
+    kind: "retryable",
+  });
 });
 
 // Without the reset header the month window still decides; a retryable kind would spend every booking attempt.
@@ -171,7 +197,7 @@ it.each([
   expect(requests).toBe(calls);
 });
 
-it("reads when and why Holded disabled a webhook", async () => {
+it("reads when Holded disabled a webhook", async () => {
   const { body } = readFixture("webhook-get.json");
   nock(api)
     .get(`/api/v2/webhooks/${body.id}`)
@@ -184,7 +210,6 @@ it("reads when and why Holded disabled a webhook", async () => {
   await expect(createClient().getWebhook(String(body.id))).resolves.toMatchObject({
     enabled: false,
     disabledAt: 1796931000000,
-    disabledReason: "Endpoint returning 5xx errors",
   });
 });
 

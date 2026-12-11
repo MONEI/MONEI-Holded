@@ -15,9 +15,9 @@ if (import.meta.main) {
   if (env.STAGE === "local" && env.DYNAMODB_ENDPOINT) {
     await ensureLocalTable(table);
   }
-  createNodeServer({ env, router: createRouter({ env, table }) }).listen(env.PORT, "0.0.0.0");
-
   const ctx = createAppContext(env, table);
+  createNodeServer({ env, router: createRouter(ctx) }).listen(env.PORT, "0.0.0.0");
+
   setInterval(() => {
     // An unhandled rejection would stop the dev and e2e server.
     runSweep(ctx).catch((error: unknown) => log("error", "sweep_failed", {}, error));

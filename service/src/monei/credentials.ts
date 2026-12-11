@@ -15,7 +15,7 @@ function readMoneiKeyMode(key: string): Mode | undefined {
  */
 export async function verifyMoneiKey(
   key: string,
-  deadline?: Deadline,
+  deadline: Deadline,
 ): Promise<{ accountId: string; mode: Mode } | { error: string }> {
   const mode = readMoneiKeyMode(key);
   if (!mode) return { error: "Use a MONEI API key that starts with pk_test_ or pk_live_." };

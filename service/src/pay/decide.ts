@@ -78,7 +78,7 @@ export function decidePayAction({
   if (paidAction) return paidAction;
 
   if (!isPayable(invoice)) return payment?.status === "PENDING" ? "cancelOnly" : "nothingPending";
-  if (invoice.currency !== "EUR") return "contactMerchant";
+  if (invoice.currency !== "EUR") return payment?.status === "PENDING" ? "cancelOnly" : "contactMerchant";
   if (!payment || isFinishedUnpaid(payment.status)) return "create";
   if (payment.status === "PENDING") return isPayableAt(invoice, payment.amount) ? "reuse" : "replace";
   if (payment.status === "PENDING_PROCESSING") return "inProgress";

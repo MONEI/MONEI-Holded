@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { type AppContext, createRequestDeadline } from "../handlers/context.ts";
 import { log } from "../log.ts";
+import { readCookie } from "../session.ts";
 import { renderConnectPage } from "./page.ts";
 import {
   completeConnect,
@@ -25,12 +26,7 @@ export async function receiveConnectCallback(request: Request, ctx: AppContext) 
   if (!state) return render({ state: "refused", status: 400, messages: ["This Connect link is invalid."] });
 
   const cookie = getNonceCookieName(state);
-  const nonce = request.headers
-    .get("cookie")
-    ?.split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(`${cookie}=`))
-    ?.slice(cookie.length + 1);
+  const nonce = readCookie(request.headers.get("cookie"), cookie);
   if (!nonce || !connectState.safeParse(nonce).success) {
     return render({
       state: "refused",

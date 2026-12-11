@@ -16,11 +16,12 @@ afterEach(() => {
 });
 
 it("identifies the connector to MONEI", async () => {
-  const mock = nock(api, { reqheaders: { "user-agent": `MONEI/Holded/1.0.0 (Node ${process.version})` } })
+  // The version comes from package.json, which each release bumps; userAgent.test.ts pins the format.
+  const mock = nock(api, { reqheaders: { "user-agent": /^MONEI\/Holded\/\d+\.\d+\.\d+ \(Node v\d/ } })
     .get("/v1/allowed-payment-methods")
     .reply(200, { accountId: "acct", livemode: false, paymentMethods: ["card"] });
 
-  await expect(createMoneiClient(key).getAllowed()).resolves.toEqual({ accountId: "acct", livemode: false });
+  await expect(createMoneiClient(key, new Deadline(15_000)).getAllowed()).resolves.toEqual({ accountId: "acct", livemode: false });
   expect(mock.isDone()).toBe(true);
 });
 
@@ -33,7 +34,7 @@ it("keeps a create 400's status and message for the log", async () => {
     requestTime: "2026-12-10T12:00:00.000Z",
   });
 
-  const error = await createMoneiClient(key)
+  const error = await createMoneiClient(key, new Deadline(15_000))
     .createPayment({ amount: 12100, currency: "EUR", orderId: "6b1ae08e5c3f4a0012345678" })
     .catch((caught: unknown) => caught);
 
@@ -51,27 +52,27 @@ it("returns a cancel 400 as refused, so the caller can read the payment again", 
     .post(`/v1/payments/${paymentId}/cancel`)
     .reply(400, { status: "ERROR", statusCode: 400, message: "The payment cannot be canceled", requestId });
 
-  await expect(createMoneiClient(key).cancelPayment(paymentId)).resolves.toEqual({ refused: 400 });
+  await expect(createMoneiClient(key, new Deadline(15_000)).cancelPayment(paymentId)).resolves.toEqual({ refused: 400 });
 });
 
 // A 5xx says nothing about the payment; reading it as refused would leave a stale payment open.
 it("throws on a cancel 500 instead of reporting it refused", async () => {
   nock(api).post(`/v1/payments/${paymentId}/cancel`).reply(500, { message: "Internal server error" });
 
-  await expect(createMoneiClient(key).cancelPayment(paymentId)).rejects.toMatchObject({ statusCode: 500 });
+  await expect(createMoneiClient(key, new Deadline(15_000)).cancelPayment(paymentId)).rejects.toMatchObject({ statusCode: 500 });
 });
 
 it("returns a successful cancel as canceled", async () => {
   nock(api).post(`/v1/payments/${paymentId}/cancel`).reply(200, { id: paymentId, status: "CANCELED" });
 
-  await expect(createMoneiClient(key).cancelPayment(paymentId)).resolves.toEqual({ canceled: true });
+  await expect(createMoneiClient(key, new Deadline(15_000)).cancelPayment(paymentId)).resolves.toEqual({ canceled: true });
 });
 
 // A 401 body without MONEI's statusCode field: the status must come from the HTTP response.
 it("turns a 401 into MoneiAuthError, also on cancel", async () => {
   nock(api).get(`/v1/payments/${paymentId}`).reply(401, { message: "Unauthorized" });
   nock(api).post(`/v1/payments/${paymentId}/cancel`).reply(401, { message: "Unauthorized" });
-  const client = createMoneiClient(key);
+  const client = createMoneiClient(key, new Deadline(15_000));
 
   await expect(client.getPayment(paymentId)).rejects.toMatchObject({
     name: "MoneiAuthError",
@@ -83,7 +84,7 @@ it("turns a 401 into MoneiAuthError, also on cancel", async () => {
 it("turns a 403 with no body into MoneiAuthError without the request headers", async () => {
   nock(api).get("/v1/allowed-payment-methods").reply(403);
 
-  const error = await createMoneiClient(key)
+  const error = await createMoneiClient(key, new Deadline(15_000))
     .getAllowed()
     .catch((caught: unknown) => caught);
 

@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { Deadline } from "../deadline.ts";
+import type { Deadline } from "../deadline.ts";
 import { formatHoldedAmount } from "../money.ts";
 import {
   buildPageSchema,
@@ -22,14 +22,14 @@ export function createHoldedClient({
   apiKey,
   baseUrl,
   userAgent,
-  deadline = new Deadline(),
+  deadline,
 }: {
   apiKey: string;
   baseUrl: string;
   userAgent: string;
-  deadline?: Deadline;
+  deadline: Deadline;
 }) {
-  async function request(method: string, path: string, body?: object): Promise<unknown> {
+  async function request(method: string, path: string, body?: object) {
     let response: Response;
     let text: string;
     try {
@@ -54,17 +54,30 @@ export function createHoldedClient({
       throw new HoldedError({ kind: "retryable" });
     }
     if (!response.ok) throw toHoldedError(response.status, response.headers, text);
-    return text ? JSON.parse(text) : undefined;
+    return { status: response.status, text };
+  }
+
+  /** A 2xx body that is not JSON or not `schema` is a Holded failure too: the caller retries it. */
+  async function requestParsed<T extends z.ZodType>(schema: T, method: string, path: string, body?: object) {
+    const { status, text } = await request(method, path, body);
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new HoldedError({ status, kind: "retryable" });
+    }
+    const parsed = schema.safeParse(data);
+    if (!parsed.success) throw new HoldedError({ status, kind: "retryable" });
+    return parsed.data as z.output<T>;
   }
 
   async function listAll<T extends z.ZodType>(path: string, item: T): Promise<z.output<T>[]> {
     const page = buildPageSchema(item);
     const items: z.output<T>[] = [];
     const seen = new Set<string>();
-    let cursor: string | null = null;
-    do {
-      const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-      const result = page.parse(await request("GET", `${path}${query}`));
+    let query = "";
+    for (;;) {
+      const result = await requestParsed(page, "GET", `${path}${query}`);
       items.push(...result.items);
       if (!result.has_more) return items;
       // Each page costs the merchant's shared monthly quota: never loop on a cursor that does not move.
@@ -72,16 +85,13 @@ export function createHoldedClient({
         throw new TypeError(`Holded ${path} pagination returned no new cursor`);
       }
       seen.add(result.cursor);
-      cursor = result.cursor;
-    } while (cursor);
-    return items;
+      query = `?cursor=${encodeURIComponent(result.cursor)}`;
+    }
   }
 
   return {
-    getInvoice: async (invoiceId: string) =>
-      invoiceSchema.parse(await request("GET", `/invoices/${encodeURIComponent(invoiceId)}`)),
-    getContact: async (contactId: string) =>
-      contactSchema.parse(await request("GET", `/contacts/${encodeURIComponent(contactId)}`)),
+    getInvoice: (invoiceId: string) => requestParsed(invoiceSchema, "GET", `/invoices/${encodeURIComponent(invoiceId)}`),
+    getContact: (contactId: string) => requestParsed(contactSchema, "GET", `/contacts/${encodeURIComponent(contactId)}`),
     // The 201 body is the invoice status before this payment, which no caller needs.
     async createInvoicePayment(invoiceId: string, payment: {
       amount: number;
@@ -98,10 +108,10 @@ export function createHoldedClient({
       });
     },
     listWebhooks: () => listAll("/webhooks", webhookSchema),
-    getWebhook: async (webhookId: string) =>
-      webhookSchema.parse(await request("GET", `/webhooks/${encodeURIComponent(webhookId)}`)),
-    createWebhook: async (url: string) =>
-      createdWebhookSchema.parse(await request("POST", "/webhooks", { url, events: WEBHOOK_EVENTS })),
+    getWebhook: (webhookId: string) =>
+      requestParsed(webhookSchema, "GET", `/webhooks/${encodeURIComponent(webhookId)}`),
+    createWebhook: (url: string) =>
+      requestParsed(createdWebhookSchema, "POST", "/webhooks", { url, events: WEBHOOK_EVENTS }),
     async enableWebhook(webhookId: string) {
       await request("POST", `/webhooks/${encodeURIComponent(webhookId)}/enable`);
     },

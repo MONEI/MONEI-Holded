@@ -40,7 +40,7 @@ class ApiError extends Error {
 const apiBase = new URL("api/", window.location.href);
 const euros = new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" });
 const revokeHint =
-  'Revoke the MONEI API key this connection used in MONEI (Configuración → Acceso a API, the "Holded" key) once nothing is left to record.';
+  'Revoke the MONEI API key this connection used in MONEI (Settings → API Access, the "Holded" key) once nothing is left to record.';
 
 async function request(path: string, { method = "GET", body }: { method?: string; body?: unknown } = {}) {
   const response = await fetch(new URL(path, apiBase), {

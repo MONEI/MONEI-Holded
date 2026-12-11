@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import nock from "nock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,7 +12,7 @@ import {
   useApiServer,
 } from "./apiServer.ts";
 
-const { call, seedConnection, buildCookie, connections, secrets, sessions } = useApiServer();
+const { table, call, seedConnection, buildCookie, connections, secrets, sessions } = useApiServer();
 
 const broker = "https://oauth.monei.com";
 const redirectUri = `${publicBaseUrl}/api/connect/callback`;
@@ -20,8 +21,8 @@ const liveKey = "mk" + "_fixture_live_5678";
 const testKey = "mk" + "_fixture_test_1234";
 const alreadyConnected = "This MONEI account is already connected. Sign in instead.";
 const unusedKeyHint =
-  "MONEI created a &quot;Holded&quot; API key that this connection does not use. Revoke it in MONEI (Configuración → Acceso a API).";
-const oldKeyHint = "Revoke the previous &quot;Holded&quot; API key in MONEI (Configuración → Acceso a API).";
+  "MONEI created a &quot;Holded&quot; API key that this connection does not use. Revoke it in MONEI (Settings → API Access).";
+const oldKeyHint = "Revoke the previous &quot;Holded&quot; API key in MONEI (Settings → API Access).";
 
 function offerKey(apiKey: string, accountId: string) {
   return { apiKey, accountId, signingSecret: "mk" + "sec_fixture" };
@@ -253,6 +254,40 @@ describe("new connection", () => {
     expect(html).toContain(unusedKeyHint);
     expect(webhook.isDone()).toBe(false);
     expect(response.headers.getSetCookie()).toHaveLength(1);
+  });
+
+  // 20 active MONEI keys block every Connect plugin: each failure after a key may exist says to revoke it.
+  it("asks to revoke the key the broker may still create when it does not answer in 20 s", async () => {
+    const attempt = await start();
+    // Fake timers run with the clock, so the table and HTTP calls keep their timers.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    nock(broker)
+      .post("/integrations/token")
+      .reply(200, () => {
+        vi.advanceTimersByTime(20_000);
+        return { live: offerKey(liveKey, `acct-${randomUUID()}`) };
+      });
+
+    const response = await callback(attempt.state, attempt.cookie);
+
+    expect(response.status).toBe(504);
+    expect(await response.text()).toContain(unusedKeyHint);
+  });
+
+  it("asks to revoke the new key when the connection cannot be saved", async () => {
+    const accountId = `acct-${randomUUID()}`;
+    const attempt = await start();
+    mockExchange({ live: offerKey(liveKey, accountId) });
+    const client = table.getDocumentClient();
+    const send = client.send.bind(client) as (command: unknown) => Promise<unknown>;
+    vi.spyOn(client, "send").mockImplementation(((command: unknown) =>
+      command instanceof TransactWriteCommand ? Promise.reject(new Error("Table unavailable")) : send(command)) as typeof client.send);
+
+    const response = await callback(attempt.state, attempt.cookie);
+
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain(unusedKeyHint);
+    expect(await connections.getByAccount(accountId)).toBeUndefined();
   });
 
   // The request has 25 s; a webhook step started with less than 6 s left is skipped.

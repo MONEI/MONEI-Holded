@@ -1,4 +1,5 @@
 import {
+  $add,
   $get,
   $remove,
   $set,
@@ -18,13 +19,13 @@ import type { AppTable } from "./table.ts";
 
 const invoicePrefix = "INV#";
 
-/** The last Holded read of the invoice; amounts in cents. */
-export type HoldedRead = {
+/** The invoice fields a Holded read caches; amounts in cents. */
+type HoldedReadFields = {
   pendingAmount: number;
   currency: string;
   status: string;
   draft: boolean;
-  readAt: number;
+  language?: string;
 };
 
 function getInvoiceKey(connectionId: string, invoiceId: string) {
@@ -44,6 +45,9 @@ export function createInvoices(table: AppTable) {
       documentNumber: string(),
       language: string().optional(),
       paymentId: string().optional(),
+      // Holded change events seen. A cached read is written only when none arrived after the
+      // writer read the row: its Holded read may predate the change.
+      holdedChanges: number().optional(),
       holded: map({
         pendingAmount: number(),
         currency: string(),
@@ -58,8 +62,10 @@ export function createInvoices(table: AppTable) {
   async function updateExisting(
     connectionId: string,
     invoiceId: string,
-    fields: { language?: string; paymentId?: string; holded?: HoldedRead | "drop" },
+    fields: { language?: string; paymentId?: string; holded?: (HoldedReadFields & { readAt: number }) | "drop" },
+    changeCondition?: { attr: "holdedChanges"; exists: false } | { attr: "holdedChanges"; eq: number },
   ) {
+    const isDrop = fields.holded === "drop";
     try {
       await entity
         .build(UpdateItemCommand)
@@ -67,8 +73,9 @@ export function createInvoices(table: AppTable) {
           ...getInvoiceKey(connectionId, invoiceId),
           ...fields,
           holded: fields.holded === "drop" ? $remove() : fields.holded && $set(fields.holded),
+          ...(isDrop && { holdedChanges: $add(1) }),
         })
-        .options({ condition: existingInvoice })
+        .options({ condition: changeCondition ? { and: [existingInvoice, changeCondition] } : existingInvoice })
         .send();
       return "written" as const;
     } catch (error) {
@@ -100,14 +107,26 @@ export function createInvoices(table: AppTable) {
         })
         .send();
     },
+    /**
+     * Caches a Holded read. `seenChanges` is the row's `holdedChanges` as the caller read it
+     * before its Holded read; after a change event since then, nothing is written.
+     */
     async setHoldedRead(
       connectionId: string,
       invoiceId: string,
-      { language, ...holded }: HoldedRead & { language?: string },
+      { invoice, seenChanges }: { invoice: HoldedReadFields; seenChanges: number | undefined },
     ) {
-      return updateExisting(connectionId, invoiceId, { holded, language });
+      const { pendingAmount, currency, status, draft, language } = invoice;
+      return updateExisting(
+        connectionId,
+        invoiceId,
+        { language, holded: { pendingAmount, currency, status, draft, readAt: Date.now() } },
+        seenChanges === undefined
+          ? { attr: "holdedChanges", exists: false }
+          : { attr: "holdedChanges", eq: seenChanges },
+      );
     },
-    /** A Holded change event makes the cached read stale; the next pay POST reads Holded again. */
+    /** A Holded change event or a booking makes the cached read stale; the next pay POST reads Holded again. */
     async dropHoldedRead(connectionId: string, invoiceId: string) {
       return updateExisting(connectionId, invoiceId, { holded: "drop" });
     },

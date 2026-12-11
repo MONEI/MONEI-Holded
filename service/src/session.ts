@@ -9,6 +9,15 @@ const cookieAttributes = "Path=/; HttpOnly; Secure; SameSite=Strict";
 
 const sessionPayload = z.object({ connectionId: z.string().min(1), exp: z.number() });
 
+/** The value of cookie `name` in a `Cookie` header. */
+export function readCookie(header: string | null, name: string) {
+  return header
+    ?.split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${name}=`))
+    ?.slice(name.length + 1);
+}
+
 export function createSessions(secrets: ReturnType<typeof createSecrets>) {
   return {
     /** The `Set-Cookie` value of a 12-hour session; `exp` is epoch ms. */
@@ -25,11 +34,7 @@ export function createSessions(secrets: ReturnType<typeof createSecrets>) {
     },
     /** The session's `connectionId` from a `Cookie` header, or `undefined`. Never throws. */
     async readSessionCookie(header: string | null): Promise<string | undefined> {
-      const value = header
-        ?.split(";")
-        .map((part) => part.trim())
-        .find((part) => part.startsWith(`${cookieName}=`))
-        ?.slice(cookieName.length + 1);
+      const value = readCookie(header, cookieName);
       if (!value) return undefined;
 
       const parsed = sessionPayload.safeParse(

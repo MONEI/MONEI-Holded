@@ -1,7 +1,5 @@
 import { receiveConnectCallback } from "../connect/callback.ts";
 import { startConnect } from "../connect/start.ts";
-import type { AppTable } from "../db/table.ts";
-import type { Env } from "../env.ts";
 import {
   connectManually,
   disconnectConnection,
@@ -10,7 +8,7 @@ import {
   updateConnection,
 } from "../handlers/connection.ts";
 import { retryBooking } from "../handlers/bookings.ts";
-import { type AppContext, createAppContext } from "../handlers/context.ts";
+import type { AppContext } from "../handlers/context.ts";
 import { receiveHoldedWebhook } from "../handlers/holdedWebhook.ts";
 import { listInvoices } from "../handlers/invoices.ts";
 import { receiveMoneiCallback } from "../handlers/moneiCallback.ts";
@@ -72,8 +70,8 @@ function matchRoute(path: string) {
   return undefined;
 }
 
-export function createRouter({ env, table }: { env: Env; table: AppTable }): Router {
-  const ctx = createAppContext(env, table);
+export function createRouter(ctx: AppContext): Router {
+  const { env } = ctx;
   const basePath = new URL(env.PUBLIC_BASE_URL).pathname.replace(/\/$/, "");
 
   return async (request) => {

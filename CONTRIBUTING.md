@@ -7,12 +7,12 @@ Install Docker Engine, Docker Compose v2 or later, and Make. Run the commands fr
 | Command | What it does |
 | --- | --- |
 | `make install` | Installs workspace dependencies. Generates the local encryption key in `.env` if it is missing. |
-| `make dev` | Starts DynamoDB Local and the app at `http://localhost:3000`. The app builds the UI and runs the sweep every 15 minutes. |
+| `make dev` | Starts DynamoDB Local and serves the API on `http://localhost:3000`. The app builds the UI and runs the sweep every 15 minutes. Pay links and the write routes use `PUBLIC_BASE_URL` (default `http://app.holded.test:3000`, a name that resolves only inside the Docker network). For the UI, use the `make e2e-start` tunnel. |
 | `make lint` | Runs the linter. |
 | `make typecheck` | Checks the TypeScript types of the service, the UI and the e2e code. |
 | `make test` | Starts an in-memory DynamoDB Local and runs the unit and integration tests. |
 
-The session cookie has the `__Host-` prefix and the `Secure` flag, and the write routes accept only the `Origin` in `PUBLIC_BASE_URL`. Holded also sends webhooks only to public HTTPS URLs. To use the configuration page with real Holded and MONEI accounts, set up `e2e/.env` (see [Run the end-to-end tests](#run-the-end-to-end-tests)), run `make e2e-start`, and open the HTTPS tunnel origin that it writes to `PUBLIC_BASE_URL` in `e2e/.generated/app.env`. That stack uses the e2e Holded account: the start seeds it and deletes all its webhooks. It points Connect with MONEI at a stub broker host, so connect with the MONEI API key. Use `docker compose --profile dev down` to stop the development stack.
+The session cookie has the `__Host-` prefix and the `Secure` flag, and the write routes accept only the `Origin` in `PUBLIC_BASE_URL`. Holded also sends webhooks only to public HTTPS URLs. To use the configuration page with real Holded and MONEI accounts, set up `e2e/.env` (see [Run the end-to-end tests](#run-the-end-to-end-tests)), run `make e2e-start`, and open the HTTPS tunnel origin that it writes to `PUBLIC_BASE_URL` in `e2e/.generated/app.env`. That stack uses the e2e Holded account: the start seeds it and deletes the connector webhooks that earlier runs left. It points Connect with MONEI at a stub broker host, so connect with the MONEI API key. Use `docker compose --profile dev down` to stop the development stack.
 
 The unit and integration tests make no Holded or MONEI calls. Integration tests intercept Holded, MONEI and the Connect broker with `nock`. The Holded replies are sanitized real responses in `service/test/fixtures/holded/`; a file that ends in `.spec.json` comes from the Holded documentation because no real reply exists. `docs/holded-api-findings.md` records what was proven against the Holded API.
 
@@ -29,7 +29,7 @@ Without `DYNAMODB_ENDPOINT`, the run uses `dynamodb-local`, the table of `make d
 
 The end-to-end tests use the MONEI test API and a real Holded account. Holded has no sandbox.
 
-1. Use a Holded account that is only for these tests. Every run deletes all webhooks of the account. The account keeps the approved test invoices, because Holded does not delete approved invoices.
+1. Use a Holded account that is only for these tests. Every run deletes the connector webhooks that earlier runs left (on a quick tunnel host or on the run's app); other webhooks stay. The account keeps the approved test invoices, because Holded does not delete approved invoices.
 2. Copy `e2e/.env.example` to `e2e/.env`.
 3. Set `HOLDED_E2E_API_KEY` in `e2e/.env`. Make the key in Holded under **Settings → API**, with **Full** on invoices, invoicing settings, contacts, payments and webhooks, and **Read** on banks and usage.
 4. Set `MONEI_TEST_API_KEY` in the same file. Use a `pk_test_` key of a MONEI test account with card payments enabled. The account must have no active connection on the local test stack, or connect answers "already connected". Each spec disconnects at its end.

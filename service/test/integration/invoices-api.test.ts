@@ -109,4 +109,6 @@ it("refuses a Retry of another MONEI account's disconnected connection", async (
 
   expect(retry.status).toBe(404);
   expect((await bookings.get(victim.connectionId, paymentId))?.state).toBe("failed");
+  // The listing would show the victim's payment ids and amounts.
+  expect((await list(attacker.connectionId)).listing.previous).toEqual([]);
 });

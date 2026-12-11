@@ -7,8 +7,9 @@ import { logUnhandledRequest } from "../log.ts";
 import { createRouter } from "./router.ts";
 
 const env = readEnv();
-const table = createTable(env);
-const router = createRouter({ env, table });
+// Both functions load this module; each uses one part of the context.
+const ctx = createAppContext(env, createTable(env));
+const router = createRouter(ctx);
 const origin = new URL(env.PUBLIC_BASE_URL).origin;
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
@@ -43,9 +44,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   }
 }
 
-// The schedule function never serves a request, so it builds its own context.
-const sweepContext = createAppContext(env, table);
-
 export async function sweep(_event: ScheduledEvent) {
-  await runSweep(sweepContext);
+  await runSweep(ctx);
 }

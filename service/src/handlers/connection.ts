@@ -83,23 +83,40 @@ export async function readConnection(_request: Request, ctx: AppContext, connect
   });
 }
 
+const otherCompany = "This Holded API key belongs to another Holded company.";
+const unproven =
+  "Holded does not show this connection's webhook to this key, and there is no invoice to check the key with. If the key is of the same Holded account, disconnect and connect again.";
+
 /**
- * A key of the same Holded company sees our webhook; with the webhook missing, it reads our
- * newest invoice. With neither, there is no link to protect.
+ * A key of the same Holded company sees our webhook. When the webhook is gone (deleted in Holded,
+ * or with a revoked key), it must read our newest invoice. A 404 does not tell a gone webhook
+ * from another company, so with no invoice the key is refused while a webhook is stored; with
+ * the webhook already known missing, no invoice means no links to protect.
  */
-async function isSameHoldedCompany(holded: HoldedClient, ctx: AppContext, connection: Connection) {
-  try {
-    if (connection.webhookId && connection.health.webhook !== "missing") {
-      await holded.getWebhook(connection.webhookId);
-      return true;
+async function proveSameHoldedCompany(
+  holded: HoldedClient,
+  ctx: AppContext,
+  connection: Connection,
+): Promise<{ error: string } | { isWebhookGone: boolean }> {
+  const { webhookId } = connection;
+  const isWebhookExpected = webhookId !== undefined && connection.health.webhook !== "missing";
+  if (isWebhookExpected) {
+    try {
+      await holded.getWebhook(webhookId);
+      return { isWebhookGone: false };
+    } catch (error) {
+      if (!(error instanceof HoldedError && error.status === 404)) throw error;
     }
-    const [newest] = await ctx.invoices.listRecent(connection.connectionId, 1);
-    if (newest) await holded.getInvoice(newest.invoiceId);
-    return true;
+  }
+  const [newest] = await ctx.invoices.listRecent(connection.connectionId, 1);
+  if (!newest) return isWebhookExpected ? { error: unproven } : { isWebhookGone: true };
+  try {
+    await holded.getInvoice(newest.invoiceId);
   } catch (error) {
-    if (error instanceof HoldedError && error.status === 404) return false;
+    if (error instanceof HoldedError && error.status === 404) return { error: otherCompany };
     throw error;
   }
+  return { isWebhookGone: true };
 }
 
 export async function updateConnection(request: Request, ctx: AppContext, connection: Connection) {
@@ -108,6 +125,7 @@ export async function updateConnection(request: Request, ctx: AppContext, connec
 
   const { connectionId } = connection;
   const deadline = createRequestDeadline();
+  let isWebhookGone = false;
   try {
     if (input.moneiKey) {
       const verified = await verifyMoneiKey(input.moneiKey, deadline);
@@ -120,26 +138,36 @@ export async function updateConnection(request: Request, ctx: AppContext, connec
       const holded = ctx.openHolded(input.holdedKey, deadline);
       const refusal = await checkHoldedKey(holded, ctx, { excludeConnectionId: connectionId });
       if (refusal) return fail(400, refusal.error);
-      if (!(await isSameHoldedCompany(holded, ctx, connection))) {
-        return fail(400, "This Holded API key belongs to another Holded company.");
-      }
+      const proof = await proveSameHoldedCompany(holded, ctx, connection);
+      if ("error" in proof) return fail(400, proof.error);
+      isWebhookGone = proof.isWebhookGone;
     }
   } catch (error) {
     return failUpstream("connection_update_failed", { connectionId }, error);
   }
 
+  const holdedKey = input.holdedKey && (await ctx.secrets.encrypt(input.holdedKey));
   const outcome = await ctx.connections.update(connectionId, {
     moneiKey: input.moneiKey && (await ctx.secrets.encrypt(input.moneiKey)),
-    holdedKey: input.holdedKey && (await ctx.secrets.encrypt(input.holdedKey)),
+    holdedKey,
     treasuryId: input.treasuryId,
   });
-  return outcome === "written" ? respondNoContent() : fail(401, "Sign in again.");
+  if (outcome === "unchanged") return fail(401, "Sign in again.");
+  // The UI offers "Recreate webhook" now, not after the next daily check.
+  if (holdedKey && isWebhookGone) await ctx.connections.setHealth(connectionId, holdedKey, { webhook: "missing" });
+  return respondNoContent();
 }
 
 /** Soft disconnect: the MONEI account is free at once; a failed webhook delete is only logged. */
 export async function disconnectConnection(_request: Request, ctx: AppContext, connection: Connection) {
   const { connectionId, webhookId } = connection;
-  await ctx.connections.disconnect(connectionId);
+  if ((await ctx.connections.disconnect(connectionId)) === "unchanged") {
+    // A transaction conflict leaves the connection active; its webhook must stay.
+    const current = await ctx.connections.get(connectionId);
+    if (current && current.disconnectedAt === undefined) {
+      return fail(409, "The connection was not disconnected. Try again.");
+    }
+  }
   if (webhookId) {
     try {
       const holded = ctx.openHolded(await ctx.secrets.decrypt(connection.holdedKey), createRequestDeadline());

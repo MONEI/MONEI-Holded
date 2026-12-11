@@ -10,8 +10,8 @@ const brokerRefusals = new Map([
 
 // The broker only adds keys, and 20 active keys block every Connect plugin of the account.
 export const revokeUnusedKeyHint =
-  'MONEI created a "Holded" API key that this connection does not use. Revoke it in MONEI (Configuración → Acceso a API).';
-export const revokeOldKeyHint = 'Revoke the previous "Holded" API key in MONEI (Configuración → Acceso a API).';
+  'MONEI created a "Holded" API key that this connection does not use. Revoke it in MONEI (Settings → API Access).';
+export const revokeOldKeyHint = 'Revoke the previous "Holded" API key in MONEI (Settings → API Access).';
 
 /** The text for a mode the broker refused; an unknown code is never shown. */
 export function describeBrokerRefusal(mode: Mode, code: string | undefined) {

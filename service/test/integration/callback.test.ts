@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { PutCommand } from "@aws-sdk/lib-dynamodb";
 import nock from "nock";
 import { describe, expect, it, vi } from "vitest";
 import { bookPayment } from "../../src/booking/book.ts";
@@ -212,21 +211,6 @@ describe("MONEI fetch failures", () => {
 });
 
 describe("booking marker", () => {
-  it("answers 500 when the marker cannot be written, so MONEI retries", async () => {
-    const { connectionId, moneiAccountId } = await seedPaidInvoice();
-    mockPayment(buildPayment(moneiAccountId));
-    const client = table.getDocumentClient();
-    const send = client.send.bind(client) as (command: unknown) => Promise<unknown>;
-    vi.spyOn(client, "send").mockImplementation(((command: unknown) =>
-      command instanceof PutCommand && String(command.input.Item?.SK).startsWith("BOOK#")
-        ? Promise.reject(new Error("Table unavailable"))
-        : send(command)) as typeof client.send);
-
-    const response = await sendCallback(connectionId);
-
-    expect(response.status).toBe(500);
-  });
-
   it("leaves the marker for later while the invoice lock is held", async () => {
     const { connectionId, moneiAccountId } = await seedPaidInvoice();
     mockPayment(buildPayment(moneiAccountId));

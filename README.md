@@ -54,11 +54,11 @@ In Holded, **Write** does not give read access, so Invoices and Webhooks need **
    - Select **Use a MONEI API key instead**. Enter a `pk_live_` or `pk_test_` key and select **Connect with an API key**. The key sets the mode. The connector refuses other key types.
 3. The connector checks the levels of the Holded key. Then it creates a webhook in your Holded account for `invoice.create`, `invoice.approve`, `invoice.update` and `invoice.delete`. From this time, each invoice that you approve gets a pay link.
 
-Holded allows one webhook for each event in a Holded account. If another integration already receives one of these events, Holded refuses the webhook. The connection is saved, and the page names the event. Remove the event from the other integration, then select **Recreate webhook**.
+Holded refuses a second webhook for an event that another integration already receives. The connection is saved, and the page names the event. Remove the event from the other integration, then select **Recreate webhook**.
 
 The connector encrypts the saved keys. A session lasts 12 hours. To sign in again, enter the Holded API key or a `pk_` MONEI key of the connection.
 
-In **Settings**, you can select the Holded treasury account for recorded payments (you can change it later, but not clear it), replace the Holded key (it must belong to the same Holded account), replace the MONEI key (it must belong to the same MONEI account and mode), or select **Reconnect with MONEI**.
+In **Settings**, you can select the Holded treasury account for recorded payments (you can change it later, but not clear it), replace the Holded key (it must belong to the same Holded account; if Holded cannot show the connector's webhook to the new key and the connection has no invoice yet, disconnect and connect again), replace the MONEI key (it must belong to the same MONEI account and mode), or select **Reconnect with MONEI**.
 
 ## Take payments
 
@@ -131,7 +131,7 @@ For CodeBuild, set `STAGE` to `dev` or `prod` and grant the build role access to
 
 For a manual deployment, export `APP_DOMAIN`, `APP_CERTIFICATE_ARN`, and `PUBLIC_BASE_URL`. Set `AWS_DEFAULT_REGION` to the deployment region.
 
-The production stage uses the public Connect broker by default. Set `MONEI_CONNECT_URL` to use a different broker. For a manual deployment, `ALARM_TOPIC_ARN` is optional. Set it if you have an SNS topic that permits CloudWatch to publish. Otherwise, subscribe to the topic in the stack's `CriticalAlarmTopicArn` output. The alarm fires on log lines with `level: critical`, for example a payment that Holded refuses.
+Every stage except `dev` uses the public Connect broker (`https://oauth.monei.com`) by default. Set `MONEI_CONNECT_URL` to use a different broker; a stage named `dev` needs it, or Connect with MONEI fails. If `PUBLIC_BASE_URL` is not set, the deploy uses a placeholder value with no error, and pay links and the configuration page do not work. For a manual deployment, `ALARM_TOPIC_ARN` is optional. Set it if you have an SNS topic that permits CloudWatch to publish. Otherwise, subscribe to the topic in the stack's `CriticalAlarmTopicArn` output. The alarm fires on log lines with `level: critical`, for example a payment that Holded refuses.
 
 ```sh
 corepack enable pnpm

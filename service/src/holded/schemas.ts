@@ -36,11 +36,13 @@ const errorBody = z.object({ detail: z.string().optional(), message: z.string().
 const missingScope = /^Insufficient permissions: ([\w:.-]+) required\.$/;
 const takenEvent = /already has a webhook subscribed to event "([\w.]+)"/;
 
+// Only a time in the future: a past reset (clock skew, or a delta and not a Unix time) would
+// make a booking retry the month block on every sweep, spending no attempt.
 function readRetryAt(headers: Headers, now: number) {
   const reset = Number(headers.get("x-ratelimit-reset"));
-  if (headers.get("x-ratelimit-reset") && Number.isFinite(reset) && reset > 0) return reset * 1000;
+  if (headers.get("x-ratelimit-reset") && Number.isFinite(reset) && reset * 1000 > now) return reset * 1000;
   const retryAfter = Number(headers.get("retry-after"));
-  if (headers.get("retry-after") && Number.isFinite(retryAfter) && retryAfter >= 0) {
+  if (headers.get("retry-after") && Number.isFinite(retryAfter) && retryAfter > 0) {
     return now + retryAfter * 1000;
   }
   return undefined;
@@ -108,29 +110,22 @@ export const webhookSchema = z
   .object({
     id: z.string(),
     url: z.string(),
-    events: z.array(z.string()),
     enabled: z.boolean(),
-    disable: z.object({ at: z.string().nullish(), reason: z.string().nullish() }).nullish(),
+    disable: z.object({ at: z.string().nullish() }).nullish(),
   })
   .transform((webhook) => {
     const disabledAt = webhook.disable?.at ? Date.parse(webhook.disable.at) : Number.NaN;
     return {
       id: webhook.id,
       url: webhook.url,
-      events: webhook.events,
       enabled: webhook.enabled,
       disabledAt: Number.isNaN(disabledAt) ? undefined : disabledAt,
-      disabledReason: webhook.disable?.reason ?? undefined,
     };
   });
 
-export const createdWebhookSchema = z
-  .object({ id: z.string(), secret: z.string().min(1) })
-  .transform(({ id, secret }) => ({ id, secret }));
+export const createdWebhookSchema = z.object({ id: z.string(), secret: z.string().min(1) });
 
-export const treasurySchema = z
-  .object({ id: z.string(), name: z.string() })
-  .transform(({ id, name }) => ({ id, name }));
+export const treasurySchema = z.object({ id: z.string(), name: z.string() });
 
 export function buildPageSchema<T extends z.ZodType>(item: T) {
   return z.object({ items: z.array(item), cursor: z.string().nullable(), has_more: z.boolean() });

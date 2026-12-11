@@ -212,7 +212,8 @@ export function createBookings(table: AppTable) {
         { attr: "state", eq: "failed" },
       );
     },
-    async listByState(connectionId: string, states: BookingState[]) {
+    /** The `toBook` and `failed` rows: not recorded in Holded yet. */
+    async listUnbooked(connectionId: string) {
       const { Items = [] } = await table
         .build(QueryCommand)
         .entities(entity)
@@ -223,7 +224,7 @@ export function createBookings(table: AppTable) {
         .options({
           consistent: true,
           maxPages: Infinity,
-          filters: { Booking: { attr: "state", in: states } },
+          filters: { Booking: { attr: "state", in: ["toBook", "failed"] } },
         })
         .send();
       return Items.map(toBooking);
@@ -244,3 +245,5 @@ export function createBookings(table: AppTable) {
     },
   };
 }
+
+export type Booking = NonNullable<Awaited<ReturnType<ReturnType<typeof createBookings>["get"]>>>;

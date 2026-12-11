@@ -1,10 +1,11 @@
 import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import nock from "nock";
 import { afterEach, describe, expect, it } from "vitest";
 import type { BookingFields } from "../../src/db/bookings.ts";
 import { createLocks } from "../../src/db/locks.ts";
 import { createAppContext } from "../../src/handlers/context.ts";
 import { runSweep } from "../../src/handlers/sweep.ts";
-import { holded, readFixture, testEnv } from "./apiServer.ts";
+import { holded, moneiApi, readFixture, testEnv } from "./apiServer.ts";
 import {
   buildPayment,
   createdAt,
@@ -18,7 +19,7 @@ import {
   usePaidInvoice,
 } from "./paidInvoice.ts";
 
-const { table, connections, bookings, seedConnection, seedPaidInvoice } = usePaidInvoice();
+const { table, connections, bookings, seedConnection, seedPaidInvoice, readLogLevels } = usePaidInvoice();
 const ctx = createAppContext(testEnv, table);
 
 const day = 24 * 60 * 60_000;
@@ -101,9 +102,46 @@ describe("due bookings", () => {
     await runSweep(ctx);
 
     expect(posts).toHaveLength(1);
-    const backlog = await bookings.listByState(a.connectionId, ["toBook"]);
+    const backlog = await bookings.listUnbooked(a.connectionId);
     expect(backlog.filter(({ attempts }) => attempts === 1)).toHaveLength(20);
     expect(backlog.filter(({ attempts }) => attempts === 0)).toHaveLength(10);
+  });
+
+  // The one alarm reads critical lines only: a revoked MONEI key must reach it.
+  it("logs a MONEI key refusal during a booking at critical level for an active connection", async () => {
+    const { connectionId } = await seedPaidInvoice();
+    await bookings.markToBook(connectionId, paymentId, fields);
+    mockInvoice();
+    nock(moneiApi).get(`/v1/payments/${paymentId}`).reply(401, { status: "ERROR", statusCode: 401, message: "Unauthorized" });
+
+    await runSweep(ctx);
+
+    expect(readLogLevels("booking_retry_later")).toEqual(["critical"]);
+    expect(await bookings.get(connectionId, paymentId)).toMatchObject({ state: "toBook", attempts: 1 });
+  });
+
+  it("books another connection's due row when one connection's sweep fails", async () => {
+    const broken = await seedConnection();
+    await patchConnection(broken.connectionId, { checkedAt: now - 2 * day });
+    // The health check cannot decrypt this key and throws.
+    await table.getDocumentClient().send(
+      new UpdateCommand({
+        TableName: table.getName(),
+        Key: { PK: `CONN#${broken.connectionId}`, SK: "CONN" },
+        UpdateExpression: "SET holdedKey = :key",
+        ExpressionAttributeValues: { ":key": "not-a-ciphertext" },
+      }),
+    );
+    const { connectionId, moneiAccountId } = await seedPaidInvoice();
+    await bookings.markToBook(connectionId, paymentId, fields);
+    mockPayment(buildPayment(moneiAccountId));
+    mockInvoice();
+    mockBookingPost();
+
+    await runSweep(ctx);
+
+    expect((await bookings.get(connectionId, paymentId))?.state).toBe("booked");
+    expect(readLogLevels("sweep_connection_failed")).toEqual(["error"]);
   });
 
   it("still books a disconnected connection's due row", async () => {

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { TransactionCanceledException } from "@aws-sdk/client-dynamodb";
+import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import nock from "nock";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createConnection } from "../../src/connection/create.ts";
 import { Deadline } from "../../src/deadline.ts";
 import { createAppContext } from "../../src/handlers/context.ts";
@@ -186,9 +188,9 @@ it("createConnection refuses an account connected meanwhile and creates no webho
 
   const result = await createConnection(
     { moneiAccountId, mode: "test", moneiKey, holdedKey },
-    ctx.openHolded(holdedKey, new Deadline()),
+    ctx.openHolded(holdedKey, new Deadline(15_000)),
     ctx,
-    new Deadline(),
+    new Deadline(15_000),
   );
 
   expect(result).toEqual({ alreadyConnected: true });
@@ -223,12 +225,14 @@ describe("PUT /api/connection", () => {
     expect(await secrets.decrypt((await connections.get(connectionId))?.moneiKey ?? "")).toBe("pk_test_old");
   });
 
-  it("refuses a Holded key that cannot see our webhook", async () => {
+  it("refuses a Holded key that sees neither our webhook nor our newest invoice", async () => {
     const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000a1", secret: "whsec_g" } });
+    await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");
     const scope = holded("holded-other-company");
     mockProbes(scope);
     mockWebhookList(scope, []);
     scope.get("/api/v2/webhooks/6b1b000000000000000000a1").reply(404, readFixture("webhook-not-found.json").body);
+    scope.get(`/api/v2/invoices/${invoiceId}`).reply(404, readFixture("invoice-not-found.json").body);
 
     const response = await call("PUT", "/api/connection", {
       cookie: await buildCookie(connectionId),
@@ -237,6 +241,52 @@ describe("PUT /api/connection", () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "This Holded API key belongs to another Holded company." });
+    expect(await secrets.decrypt((await connections.get(connectionId))?.holdedKey ?? "")).toBe("holded-seeded-key");
+  });
+
+  // The daily check marks a gone webhook missing only after it runs; with the old key revoked,
+  // this key is the merchant's only way to keep the connection and its links.
+  it("accepts a key that reads our newest invoice when our webhook is gone, and marks the webhook missing", async () => {
+    const webhookId = "6b1b000000000000000000a4";
+    const { connectionId } = await seedConnection({ webhook: { id: webhookId, secret: "whsec_n" } });
+    await invoices.upsertFromWebhook(connectionId, invoiceId, "SPK-2026-001");
+    const scope = holded("holded-new-key");
+    mockProbes(scope);
+    mockWebhookList(scope, []);
+    scope.get(`/api/v2/webhooks/${webhookId}`).reply(404, readFixture("webhook-not-found.json").body);
+    scope.get(`/api/v2/invoices/${invoiceId}`).reply(200, readFixture("invoice-partial.json").body);
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { holdedKey: "holded-new-key" },
+    });
+
+    expect(response.status).toBe(204);
+    const after = await connections.get(connectionId);
+    expect(await secrets.decrypt(after?.holdedKey ?? "")).toBe("holded-new-key");
+    expect(after?.health.webhook).toBe("missing");
+  });
+
+  // A 404 does not tell a deleted webhook from another company's key, and the old webhook may
+  // still deliver events: with no invoice to read, nothing proves the company.
+  it("refuses a key that cannot see our webhook when there is no invoice to check", async () => {
+    const webhookId = "6b1b000000000000000000a5";
+    const { connectionId } = await seedConnection({ webhook: { id: webhookId, secret: "whsec_o" } });
+    const scope = holded("holded-unproven-key");
+    mockProbes(scope);
+    mockWebhookList(scope, []);
+    scope.get(`/api/v2/webhooks/${webhookId}`).reply(404, readFixture("webhook-not-found.json").body);
+
+    const response = await call("PUT", "/api/connection", {
+      cookie: await buildCookie(connectionId),
+      body: { holdedKey: "holded-unproven-key" },
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error:
+        "Holded does not show this connection's webhook to this key, and there is no invoice to check the key with. If the key is of the same Holded account, disconnect and connect again.",
+    });
     expect(await secrets.decrypt((await connections.get(connectionId))?.holdedKey ?? "")).toBe("holded-seeded-key");
   });
 
@@ -263,6 +313,19 @@ describe("PUT /api/connection", () => {
 
     expect(response.status).toBe(status);
     expect(scope.isDone()).toBe(true);
+  });
+
+  // Bookings go to the treasury the merchant picked; a dropped field would send them to Holded's default.
+  it("stores the treasury account the merchant picks and refuses an id Holded never makes", async () => {
+    const { connectionId } = await seedConnection();
+    const cookie = await buildCookie(connectionId);
+
+    const saved = await call("PUT", "/api/connection", { cookie, body: { treasuryId: "507f1f77bcf86cd799439011" } });
+    const refused = await call("PUT", "/api/connection", { cookie, body: { treasuryId: "not-an-id" } });
+
+    expect(saved.status).toBe(204);
+    expect(refused.status).toBe(400);
+    expect((await connections.get(connectionId))?.treasuryId).toBe("507f1f77bcf86cd799439011");
   });
 
   it("keeps the connection and its webhook when the Holded key changes, and marks the key healthy", async () => {
@@ -374,6 +437,20 @@ describe("POST /api/connection/webhook", () => {
     expect(await payLinks.readPayToken(token)).toEqual({ connectionId, invoiceId });
   });
 
+  it("names the event another integration holds when Holded refuses the webhook, and keeps the health missing", async () => {
+    const { connectionId } = await seedConnection();
+    const scope = holded("holded-seeded-key");
+    mockWebhookList(scope, []);
+    const { status, body } = readFixture("webhook-conflict.json");
+    scope.post("/api/v2/webhooks").reply(status, body);
+
+    const response = await call("POST", "/api/connection/webhook", { cookie: await buildCookie(connectionId) });
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: 'Another Holded integration already receives "invoice.create".' });
+    expect((await connections.get(connectionId))?.health.webhook).toBe("missing");
+  });
+
   // A second press would otherwise get Holded's 409 for our own webhook.
   it("creates nothing when the connection's own webhook is there", async () => {
     const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000c3", secret: "whsec_k" } });
@@ -389,6 +466,30 @@ describe("POST /api/connection/webhook", () => {
 });
 
 describe("DELETE /api/connection", () => {
+  // The merchant would read "disconnected" while the connection stays active with no webhook.
+  it("answers 409 and keeps the webhook when the disconnect write loses a transaction conflict", async () => {
+    const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000d8", secret: "whsec_p" } });
+    const client = table.getDocumentClient();
+    const send = client.send.bind(client) as (command: unknown) => Promise<unknown>;
+    vi.spyOn(client, "send").mockImplementation(((command: unknown) =>
+      command instanceof TransactWriteCommand
+        ? Promise.reject(
+            new TransactionCanceledException({
+              message: "Transaction cancelled",
+              $metadata: {},
+              CancellationReasons: [{ Code: "TransactionConflict" }, { Code: "None" }],
+            }),
+          )
+        : send(command)) as typeof client.send);
+    const remove = holded("holded-seeded-key").delete("/api/v2/webhooks/6b1b000000000000000000d8").reply(204);
+
+    const response = await call("DELETE", "/api/connection", { cookie: await buildCookie(connectionId) });
+
+    expect(response.status).toBe(409);
+    expect(remove.isDone()).toBe(false);
+    expect((await connections.get(connectionId))?.disconnectedAt).toBeUndefined();
+  });
+
   it("disconnects without a MONEI call and frees the account, even when the webhook delete fails", async () => {
     const { connectionId, moneiAccountId } = await seedConnection({
       webhook: { id: "6b1b000000000000000000d9", secret: "whsec_l" },

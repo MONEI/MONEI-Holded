@@ -8,6 +8,7 @@ import { createConnections, type Mode } from "../../src/db/connections.ts";
 import { createInvoices } from "../../src/db/invoices.ts";
 import { createNodeServer } from "../../src/entries/http.ts";
 import { createRouter } from "../../src/entries/router.ts";
+import { createAppContext } from "../../src/handlers/context.ts";
 import { readEnv } from "../../src/env.ts";
 import { createSessions } from "../../src/session.ts";
 import { useLocalTable } from "./localTable.ts";
@@ -91,7 +92,7 @@ export function mockAllowed(accountId: string, livemode = false) {
 
 export function useApiServer() {
   const table = useLocalTable();
-  const server = createNodeServer({ env: testEnv, router: createRouter({ env: testEnv, table }) });
+  const server = createNodeServer({ env: testEnv, router: createRouter(createAppContext(testEnv, table)) });
   const secrets = createSecrets(testEnv);
   const connections = createConnections(table);
   const invoices = createInvoices(table);

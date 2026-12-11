@@ -46,7 +46,7 @@ async function sweepConnection(ctx: AppContext, connection: Connection, now: num
   const age = now - connection.disconnectedAt;
   if (age < RETENTION_MS) return;
   if (age < MAX_RETENTION_MS) {
-    const unbooked = await ctx.bookings.listByState(connectionId, ["toBook", "failed"]);
+    const unbooked = await ctx.bookings.listUnbooked(connectionId);
     if (unbooked.length > 0) return;
   }
   const outcome = await ctx.connections.purgeBatch(connectionId, PURGE_BATCH);
