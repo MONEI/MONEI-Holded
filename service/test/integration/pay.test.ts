@@ -317,9 +317,11 @@ describe("POST", () => {
   // The link is shared: another press must not enter a card or Bizum challenge that someone is
   // answering; MONEI expires it about 15 minutes later. Other methods keep it up to 7 days.
   it.each([
-    ["shows payment in progress for a card payment", "card", 200],
-    ["redirects for a PayPal payment", "paypal", 303],
-  ])("in a challenge, %s", async (_case, method, status) => {
+    ["shows payment in progress for a card payment", "card", "CHALLENGE", 200],
+    ["shows payment in progress for a card payment in the 3DS method step", "card", "FRICTIONLESS_CHALLENGE", 200],
+    ["shows payment in progress for a native Bizum payment", "bizum", "BIZUM_CHALLENGE", 200],
+    ["redirects for a PayPal payment", "paypal", "CHALLENGE", 303],
+  ])("in a challenge, %s", async (_case, method, type, status) => {
     const { connectionId, token } = await seedPayLink();
     await seedCurrentPayment(connectionId);
     await seedHoldedRead(connectionId);
@@ -327,7 +329,7 @@ describe("POST", () => {
       status: "PENDING",
       amount: 12100,
       paymentMethod: { method },
-      nextAction: { type: "CHALLENGE", redirectUrl: `https://secure.monei.com/payments/${paymentId}/challenge` },
+      nextAction: { type, redirectUrl: `https://secure.monei.com/payments/${paymentId}/challenge` },
     });
 
     const response = await pressPay(token);

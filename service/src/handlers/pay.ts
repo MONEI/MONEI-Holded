@@ -62,9 +62,12 @@ function redirectToPayment(payment: Payment, language: PageLanguage) {
  * later), then the link creates a new payment. Other methods keep a challenge until the
  * payment's 7-day expiry, so they still redirect.
  */
+// MONEI's challenge steps: 3DS method (FRICTIONLESS_CHALLENGE), 3DS challenge, native Bizum.
+const challengeTypes = new Set(["CHALLENGE", "FRICTIONLESS_CHALLENGE", "BIZUM_CHALLENGE"]);
+
 function isInChallenge(payment: Payment) {
   const method = payment.paymentMethod?.method;
-  return payment.nextAction?.type === "CHALLENGE" && (method === "card" || method === "bizum");
+  return challengeTypes.has(payment.nextAction?.type ?? "") && (method === "card" || method === "bizum");
 }
 
 /** Books a paid payment unless another request holds the invoice lock: the callback or the sweep books it then. */
