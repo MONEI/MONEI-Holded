@@ -37,14 +37,14 @@ You need:
 
 - A MONEI account. Live keys are available after MONEI approves the account. Until then, connect in test mode.
 - A Holded plan with a monthly API quota. Some Holded plans have no API quota. See [Limits](#limits) for the quota that the connector uses.
-- A Holded API key, made in Holded under **Settings → API**, with these levels. Set all other resources to **None**.
+- A Holded API token, made in Holded under **Settings → Developers → Credentials** (**New API Token**, **By areas**), with these levels. Set all other resources to **None**. In the Contacts area, use **Contacts**, not **Contact**. Do not use the retiring API Keys v1.
 
-| Holded resource | Level |
-| --- | --- |
-| Invoices | Full |
-| Contacts | Read |
-| Banks | Read |
-| Webhooks | Full |
+| Holded area | Resource | Level |
+| --- | --- | --- |
+| Sales | Invoices | Full |
+| Contacts | Contacts | Read |
+| Accounting | Banks | Read |
+| Developers | Webhooks | Full |
 
 In Holded, **Write** does not give read access, so Invoices and Webhooks need **Full**. The connector needs no level on Payments: it records a payment through the invoice.
 
