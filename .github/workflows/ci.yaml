@@ -88,13 +88,18 @@ jobs:
   ci:
     name: CI
     runs-on: ubuntu-latest
-    needs: [checks, e2e]
+    needs: [checks, changes, e2e]
     if: ${{ always() }}
     steps:
+      # A failed or cancelled `changes` job also skips E2E: only its own skip (push, fork,
+      # Dependabot) may let a skipped E2E pass.
       - name: Check required results
         env:
           CHECKS_RESULT: ${{ needs.checks.result }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
         run: |
-          printf 'Checks: %s\nE2E: %s\n' "$CHECKS_RESULT" "$E2E_RESULT"
-          [[ "$CHECKS_RESULT" == success && ( "$E2E_RESULT" == success || "$E2E_RESULT" == skipped ) ]]
+          printf 'Checks: %s\nChanged files: %s\nE2E: %s\n' "$CHECKS_RESULT" "$CHANGES_RESULT" "$E2E_RESULT"
+          [[ "$CHECKS_RESULT" == success ]]
+          [[ "$CHANGES_RESULT" == success || "$CHANGES_RESULT" == skipped ]]
+          [[ "$E2E_RESULT" == success || "$E2E_RESULT" == skipped ]]

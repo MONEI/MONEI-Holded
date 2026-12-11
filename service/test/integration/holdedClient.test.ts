@@ -97,6 +97,8 @@ it("ignores a month 429 reset that is not in the future", async () => {
 it.each([
   ["a body that is not JSON", "<html><body>Maintenance</body></html>"],
   ["a body of another shape", { id: invoiceId }],
+  // The amount parser throws RangeError; it must not escape the schema as a bare error (500).
+  ["an amount that is not a dot-decimal", { ...readFixture("invoice-partial.json").body, payments_pending: "12,10" }],
 ])("turns a 200 with %s into a retryable Holded error", async (_case, body) => {
   nock(api).get(`/api/v2/invoices/${invoiceId}`).reply(200, body);
 

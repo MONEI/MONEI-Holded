@@ -451,6 +451,34 @@ describe("POST /api/connection/webhook", () => {
     expect((await connections.get(connectionId))?.health.webhook).toBe("missing");
   });
 
+  // Holded creates the webhook before setup stores its id: a concurrent connect saw it as stale,
+  // deleted it, and setup then stored a deleted webhook as healthy.
+  it("keeps the webhook it is creating when a concurrent connect clears stale webhooks", async () => {
+    const { connectionId } = await seedConnection();
+    const webhookId = "6b1b000000000000000000ca";
+    const scope = holded("holded-seeded-key");
+    mockWebhookList(scope, []);
+    mockAllowed(`acct-${randomUUID()}`);
+    let concurrent: Response | undefined;
+    scope.post("/api/v2/webhooks").reply(async () => {
+      mockProbes(scope);
+      mockWebhookList(scope, [{ id: webhookId, url: buildOurUrl(connectionId) }]);
+      concurrent = await call("POST", "/api/connection", { body: { holdedKey: "holded-seeded-key", moneiKey } });
+      return [201, { ...readFixture("webhook-create.json").body, id: webhookId, secret: "whsec_l" }];
+    });
+    const remove = nock(holdedApi).delete(`/api/v2/webhooks/${webhookId}`).reply(204);
+
+    const response = await call("POST", "/api/connection/webhook", { cookie: await buildCookie(connectionId) });
+
+    expect(response.status).toBe(204);
+    expect(concurrent?.status).toBe(400);
+    expect(await concurrent?.json()).toEqual({
+      error: "A Holded webhook is being set up for this Holded account. Try again in a minute.",
+    });
+    expect(remove.isDone()).toBe(false);
+    expect(await connections.get(connectionId)).toMatchObject({ webhookId, health: { webhook: "ok" } });
+  });
+
   // A second press would otherwise get Holded's 409 for our own webhook.
   it("creates nothing when the connection's own webhook is there", async () => {
     const { connectionId } = await seedConnection({ webhook: { id: "6b1b000000000000000000c3", secret: "whsec_k" } });

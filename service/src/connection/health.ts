@@ -6,7 +6,7 @@ import { HoldedError, holdedUnavailableMessage, isHoldedNotFound, isHoldedTransi
 import { log } from "../log.ts";
 import { buildWebhookUrl, clearStaleWebhooks, readKeyRefusal } from "./holdedChecks.ts";
 
-type Deps = Pick<AppContext, "env" | "connections" | "secrets">;
+type Deps = Pick<AppContext, "env" | "connections" | "secrets" | "locks">;
 
 function describeWebhookFailure(error: unknown) {
   if (error instanceof HoldedError) {
@@ -59,7 +59,8 @@ export async function checkWebhookHealth(
 /**
  * The webhook step of connection creation and of "Recreate webhook": clears stale webhooks with
  * our URL, then subscribes the connection. Never throws, so a connection that was just created
- * keeps its MONEI key; the reason is shown with "Recreate webhook".
+ * keeps its MONEI key; the reason is shown with "Recreate webhook". Holds the connection's
+ * webhook lock until the new id is stored, so no stale-webhook clear deletes it meanwhile.
  */
 export async function setUpWebhook(
   connectionId: string,
@@ -67,19 +68,26 @@ export async function setUpWebhook(
   deps: Deps,
 ): Promise<{ error?: string }> {
   try {
-    const cleared = await clearStaleWebhooks(holded, deps, connectionId);
-    if ("error" in cleared) return cleared;
-    if (cleared.hasOwnWebhook) return {};
+    const outcome = await deps.locks.runWithWebhookLock(connectionId, async (): Promise<{ error?: string }> => {
+      const cleared = await clearStaleWebhooks(holded, deps, { connectionId, isOwnLockHeld: true });
+      if ("error" in cleared) return cleared;
+      if (cleared.hasOwnWebhook) return {};
 
-    const webhook = await holded.createWebhook(buildWebhookUrl(deps.env.PUBLIC_BASE_URL, connectionId));
-    const outcome = await deps.connections.update(connectionId, {
-      webhook: { id: webhook.id, secret: await deps.secrets.encrypt(webhook.secret) },
+      const webhook = await holded.createWebhook(buildWebhookUrl(deps.env.PUBLIC_BASE_URL, connectionId));
+      const written = await deps.connections.update(connectionId, {
+        webhook: { id: webhook.id, secret: await deps.secrets.encrypt(webhook.secret) },
+      });
+      if (written === "unchanged") {
+        await holded.deleteWebhook(webhook.id).catch(() => undefined);
+        return { error: "The connection was disconnected." };
+      }
+      return {};
     });
-    if (outcome === "unchanged") {
-      await holded.deleteWebhook(webhook.id).catch(() => undefined);
-      return { error: "The connection was disconnected." };
+    if (outcome === "held") {
+      log("warning", "webhook_setup_skipped", { connectionId });
+      return { error: "The Holded webhook is being set up. Try again in a minute." };
     }
-    return {};
+    return outcome.value;
   } catch (error) {
     log("warning", "webhook_setup_failed", { connectionId }, error);
     return { error: describeWebhookFailure(error) };

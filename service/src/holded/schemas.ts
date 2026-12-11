@@ -86,7 +86,15 @@ export function toHoldedError(status: number, headers: Headers, text: string) {
   });
 }
 
-const amount = z.string().transform((value) => parseHoldedAmount(value));
+// An issue, not the parser's RangeError: the client turns a failed parse into a retryable HoldedError.
+const amount = z.string().transform((value, ctx) => {
+  try {
+    return parseHoldedAmount(value);
+  } catch {
+    ctx.addIssue({ code: "custom", message: "Expected a Holded amount" });
+    return z.NEVER;
+  }
+});
 
 export const invoiceSchema = z
   .object({

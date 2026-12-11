@@ -155,14 +155,15 @@ function toSettledAction(action: PayAction): SettledAction {
 
 /**
  * The cached Holded read while it is fresh, else a Holded read (cached for the next POST); the
- * page language follows a fresh read. "gone" when Holded has no such invoice.
+ * page language follows a fresh read. "gone" when Holded has no such invoice, "changed" when a
+ * Holded change event arrived during the read: the read may predate the change.
  */
 async function readPayInvoice(
   ctx: AppContext,
   holded: HoldedClient,
   { connection, row, invoiceId, acceptLanguage, language }: PayRequest,
   now: number,
-): Promise<{ invoice: PayInvoice; contactId?: string; language: PageLanguage } | "gone"> {
+): Promise<{ invoice: PayInvoice; contactId?: string; language: PageLanguage } | "gone" | "changed"> {
   if (row.holded && now - row.holded.readAt < HOLDED_READ_TTL_MS) return { invoice: row.holded, language };
   let read: HoldedInvoice;
   try {
@@ -171,7 +172,11 @@ async function readPayInvoice(
     if (isHoldedNotFound(error)) return "gone";
     throw error;
   }
-  await ctx.invoices.setHoldedRead(connection.connectionId, invoiceId, { invoice: read, seenChanges: row.holdedChanges });
+  const written = await ctx.invoices.setHoldedRead(connection.connectionId, invoiceId, {
+    invoice: read,
+    seenChanges: row.holdedChanges,
+  });
+  if (written === "unchanged") return "changed";
   return {
     invoice: read,
     contactId: read.contactId,
@@ -199,6 +204,16 @@ async function cancelAndDecide(
   const current = await monei.getPayment(payment.id);
   if (current.status === "PENDING") return { action: "inProgress", payment: current };
   return { action: toSettledAction(decidePayAction({ invoice, payment: current, booking, now })), payment: current };
+}
+
+/**
+ * The Holded webhook drops the cached read (and counts the change) outside the lock, then answers
+ * 503 while this POST holds it. A change since the POST read the row means the invoice read may
+ * be stale: the buyer must not be sent to pay it before Holded redelivers the event.
+ */
+async function hasHoldedChanged(ctx: AppContext, { connection, row, invoiceId }: PayRequest) {
+  const current = await ctx.invoices.get(connection.connectionId, invoiceId);
+  return current?.holdedChanges !== row.holdedChanges;
 }
 
 async function payWithLock(ctx: AppContext, request: PayRequest) {
@@ -230,13 +245,16 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
       if (current?.status === "PENDING") await monei.cancelPayment(current.id);
       return renderPayPage(language, { kind: "nothingPending" });
     }
+    if (read === "changed") return renderInvoiceChanged(language, ids);
     const { invoice, contactId } = read;
     language = read.language;
 
     const { action, payment } = await cancelAndDecide(monei, { invoice, payment: current, booking, now });
     switch (action) {
       case "reuse":
-        return payment ? redirectToPayment(payment, language) : renderPayPage(language, { kind: "inProgress" });
+        if (!payment) return renderPayPage(language, { kind: "inProgress" });
+        if (await hasHoldedChanged(ctx, request)) return renderInvoiceChanged(language, ids);
+        return redirectToPayment(payment, language);
       case "create":
         return await createMoneiPayment(ctx, monei, { ...request, language, invoice, contactId, holded });
       case "book":
@@ -255,20 +273,17 @@ async function payWithLock(ctx: AppContext, request: PayRequest) {
   }
 }
 
+function renderInvoiceChanged(language: PageLanguage, ids: { connectionId: string; invoiceId: string; paymentId?: string }) {
+  log("info", "pay_invoice_changed", ids);
+  return renderPayPage(language, { kind: "unavailable" });
+}
+
 async function createMoneiPayment(
   ctx: AppContext,
   monei: MoneiClient,
-  {
-    connection,
-    row,
-    invoiceId,
-    token,
-    language,
-    invoice,
-    contactId,
-    holded,
-  }: PayRequest & { invoice: PayInvoice; contactId?: string; holded: HoldedClient },
+  request: PayRequest & { invoice: PayInvoice; contactId?: string; holded: HoldedClient },
 ) {
+  const { connection, row, invoiceId, token, language, invoice, contactId, holded } = request;
   const { connectionId } = connection;
   // A cached invoice read has no contact, and a merchant may delete the contact of an approved
   // invoice: the hosted page asks the buyer.
@@ -299,8 +314,12 @@ async function createMoneiPayment(
     log("error", "pay_create_refused", { connectionId, invoiceId }, error);
     return renderPayPage(language, { kind: "unavailable" });
   }
-  // The PAY# row is the callback's proof that we made the payment.
+  // The PAY# row is the callback's proof that we made the payment. The current payment is stored
+  // even when the invoice changed meanwhile: the webhook redelivery cancels it.
   await ctx.payments.record(connectionId, payment.id, invoiceId);
   await ctx.invoices.setCurrentPayment(connectionId, invoiceId, payment.id);
+  if (await hasHoldedChanged(ctx, request)) {
+    return renderInvoiceChanged(language, { connectionId, invoiceId, paymentId: payment.id });
+  }
   return redirectToPayment(payment, language);
 }

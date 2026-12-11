@@ -18,7 +18,7 @@ export const alreadyConnected = "This MONEI account is already connected. Sign i
 export async function createConnection(
   fields: { moneiAccountId: string; mode: Mode; moneiKey: string; holdedKey: string },
   holded: HoldedClient,
-  deps: Pick<AppContext, "env" | "connections" | "secrets">,
+  deps: Pick<AppContext, "env" | "connections" | "secrets" | "locks">,
   deadline: Deadline,
 ): Promise<{ alreadyConnected: true } | { connectionId: string; webhookError?: string }> {
   const connectionId = await deps.connections.create({

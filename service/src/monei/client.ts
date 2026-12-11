@@ -41,13 +41,14 @@ export function createMoneiClient(key: string, deadline: Deadline) {
     createPayment: (request: CreatePaymentRequest) => callMonei(() => monei.payments.create(request)),
     getPayment: (paymentId: string) => callMonei(() => monei.payments.get(paymentId)),
     // A 4xx means MONEI would not cancel it now (the buyer is confirming, or it is already final).
+    // A 429 says nothing about the payment, so it throws like a 5xx.
     async cancelPayment(paymentId: string): Promise<{ canceled: true } | { refused: number }> {
       try {
         await callMonei(() => monei.payments.cancel(paymentId));
         return { canceled: true };
       } catch (error) {
         const status = error instanceof MoneiAuthError ? undefined : readMoneiHttpStatus(error);
-        if (status !== undefined && status >= 400 && status < 500) return { refused: status };
+        if (status !== undefined && status >= 400 && status < 500 && status !== 429) return { refused: status };
         throw error;
       }
     },

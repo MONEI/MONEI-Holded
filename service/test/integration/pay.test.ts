@@ -441,6 +441,45 @@ describe("POST", () => {
     expect(cancel.isDone()).toBe(true);
   });
 
+  // The Holded webhook answers 503 while this press holds the lock; a redirect would let the
+  // buyer pay the old amount before Holded redelivers the change.
+  it("creates nothing when a Holded change event arrives during the Holded read", async () => {
+    const { connectionId, token } = await seedPayLink();
+    const { body } = readFixture("invoice-approved-fr.json");
+    holded(holdedKey)
+      .get(`/api/v2/invoices/${invoiceId}`)
+      .reply(async () => {
+        await invoices.dropHoldedRead(connectionId, invoiceId);
+        return [200, { ...body, language: "es" }];
+      });
+    mockContact();
+    const created = mockCreate();
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("No disponible");
+    expect(created).toHaveLength(0);
+  });
+
+  it("keeps the new payment for the webhook redelivery but does not redirect when a change event arrives during the create", async () => {
+    const { connectionId, token } = await seedPayLink();
+    mockHoldedInvoice();
+    mockContact();
+    nock(moneiApi)
+      .post("/v1/payments")
+      .reply(async () => {
+        await invoices.dropHoldedRead(connectionId, invoiceId);
+        return [200, { id: newPaymentId, status: "PENDING", amount: 12100, nextAction: { type: "CONFIRM", redirectUrl } }];
+      });
+
+    const response = await pressPay(token);
+
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("No disponible");
+    expect((await invoices.get(connectionId, invoiceId))?.paymentId).toBe(newPaymentId);
+  });
+
   it("creates one payment for two parallel presses", async () => {
     const { token } = await seedPayLink();
     // The slow read keeps the first press inside the lock while the second arrives.

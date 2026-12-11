@@ -13,8 +13,8 @@ export function createLocks(table: AppTable) {
     schema: item({ PK: string().key(), SK: string().key(), expiresAt: number(), owner: string() }),
   });
 
-  async function take(connectionId: string, invoiceId: string) {
-    const key = { PK: `LOCK#${connectionId}#${invoiceId}`, SK: "LOCK" };
+  async function takeKey(PK: string) {
+    const key = { PK, SK: "LOCK" };
     const owner = randomUUID();
     const now = Math.floor(Date.now() / 1000);
     try {
@@ -51,17 +51,26 @@ export function createLocks(table: AppTable) {
     };
   }
 
+  async function runWithKey<T>(PK: string, run: () => Promise<T>): Promise<"held" | { value: T }> {
+    const lock = await takeKey(PK);
+    if (!lock) return "held";
+    try {
+      return { value: await run() };
+    } finally {
+      await lock.release();
+    }
+  }
+
   return {
-    take,
+    take: (connectionId: string, invoiceId: string) => takeKey(`LOCK#${connectionId}#${invoiceId}`),
     /** Runs `run` under the invoice lock and always releases it; "held" when another worker has it. */
-    async runWithLock<T>(connectionId: string, invoiceId: string, run: () => Promise<T>): Promise<"held" | { value: T }> {
-      const lock = await take(connectionId, invoiceId);
-      if (!lock) return "held";
-      try {
-        return { value: await run() };
-      } finally {
-        await lock.release();
-      }
-    },
+    runWithLock: <T>(connectionId: string, invoiceId: string, run: () => Promise<T>) =>
+      runWithKey(`LOCK#${connectionId}#${invoiceId}`, run),
+    /**
+     * Runs `run` under the connection's webhook lock: webhook setup holds it from the stale-webhook
+     * clear to the stored id, and every delete of a webhook that is not the stored one takes it.
+     */
+    runWithWebhookLock: <T>(connectionId: string, run: () => Promise<T>) =>
+      runWithKey(`LOCK#${connectionId}#WEBHOOK`, run),
   };
 }

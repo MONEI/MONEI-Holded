@@ -292,7 +292,8 @@ describe("stale payment cancel", () => {
       origin: undefined,
     });
 
-    expect(response.status).toBe(200);
+    // The POST does not act on the read either: "No disponible", so the buyer presses again.
+    expect(response.status).toBe(503);
     expect(webhookStatus).toBe(503);
     expect((await invoices.get(connectionId, invoiceId))?.holded).toBeUndefined();
   });

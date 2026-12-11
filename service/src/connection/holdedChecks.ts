@@ -2,11 +2,13 @@ import { connectionIdSchema } from "../db/connections.ts";
 import type { AppContext } from "../handlers/context.ts";
 import type { HoldedClient } from "../holded/client.ts";
 import { HoldedError, isHoldedNotFound } from "../holded/schemas.ts";
+import { log } from "../log.ts";
 
 // A well-formed id that no Holded document has: a 404 proves the scope, and nothing is written.
 const MISSING_ID = "000000000000000000000000";
 const anotherConnection =
   "Another MONEI connection (maybe in test mode) uses this Holded account. Sign in and disconnect it first.";
+const setupInProgress = "A Holded webhook is being set up for this Holded account. Try again in a minute.";
 
 type Deps = Pick<AppContext, "env" | "connections">;
 
@@ -53,25 +55,53 @@ export async function listOurWebhooks(holded: HoldedClient, { env, connections }
   return ours;
 }
 
+async function deleteWebhookIfAbsent(holded: HoldedClient, webhookId: string) {
+  await holded.deleteWebhook(webhookId).catch((error: unknown) => {
+    if (!isHoldedNotFound(error)) throw error;
+  });
+}
+
 /**
  * Refuses when another active connection uses this Holded account, else deletes the webhooks
  * with our URL that no active connection owns. `connectionId`'s own webhook is kept.
+ *
+ * Holded creates a webhook before setup stores its id, so a webhook that looks stale may be one a
+ * setup is storing now: each delete runs under its connection's webhook lock, after a fresh read
+ * of that connection. `isOwnLockHeld` says the caller is that setup for `connectionId`.
  */
 export async function clearStaleWebhooks(
   holded: HoldedClient,
-  deps: Deps,
-  connectionId?: string,
+  deps: Deps & Pick<AppContext, "locks">,
+  { connectionId, isOwnLockHeld }: { connectionId?: string; isOwnLockHeld?: boolean } = {},
 ): Promise<{ error: string } | { hasOwnWebhook: boolean }> {
   const ours = await listOurWebhooks(holded, deps);
   if (ours.some((webhook) => webhook.isActive && webhook.connectionId !== connectionId)) {
     return { error: anotherConnection };
   }
+  let hasOwnWebhook = ours.some((webhook) => webhook.isActive);
   for (const webhook of ours.filter(({ isActive }) => !isActive)) {
-    await holded.deleteWebhook(webhook.webhookId).catch((error: unknown) => {
-      if (!isHoldedNotFound(error)) throw error;
+    if (isOwnLockHeld && webhook.connectionId === connectionId) {
+      await deleteWebhookIfAbsent(holded, webhook.webhookId);
+      continue;
+    }
+    const outcome = await deps.locks.runWithWebhookLock(webhook.connectionId, async () => {
+      const current = await deps.connections.get(webhook.connectionId);
+      if (current && current.disconnectedAt === undefined && current.webhookId === webhook.webhookId) {
+        return "stored" as const;
+      }
+      await deleteWebhookIfAbsent(holded, webhook.webhookId);
+      return "deleted" as const;
     });
+    if (outcome === "held") {
+      log("warning", "webhook_clear_skipped", { connectionId: webhook.connectionId });
+      return { error: setupInProgress };
+    }
+    if (outcome.value === "stored") {
+      if (webhook.connectionId !== connectionId) return { error: anotherConnection };
+      hasOwnWebhook = true;
+    }
   }
-  return { hasOwnWebhook: ours.some((webhook) => webhook.isActive) };
+  return { hasOwnWebhook };
 }
 
 /**
@@ -80,7 +110,7 @@ export async function clearStaleWebhooks(
  */
 export async function checkHoldedKey(
   holded: HoldedClient,
-  deps: Deps,
+  deps: Deps & Pick<AppContext, "locks">,
   { excludeConnectionId }: { excludeConnectionId?: string } = {},
 ): Promise<{ error: string } | undefined> {
   // One parallel round: the treasury list must load, and each missing-id probe must answer 404.
@@ -103,7 +133,7 @@ export async function checkHoldedKey(
   }
 
   try {
-    const result = await clearStaleWebhooks(holded, deps, excludeConnectionId);
+    const result = await clearStaleWebhooks(holded, deps, { connectionId: excludeConnectionId });
     return "error" in result ? result : undefined;
   } catch (error) {
     return refuseOrThrow(error);
