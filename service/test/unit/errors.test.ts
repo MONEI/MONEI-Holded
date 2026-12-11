@@ -17,7 +17,7 @@ it("keeps an Axios timeout's Authorization header out of structured logs", () =>
     headers: new AxiosHeaders({ Authorization: key }),
   });
 
-  expect(JSON.stringify(readLoggedError(error))).toBe('{"name":"AxiosError"}');
+  expect(JSON.stringify(readLoggedError(error))).toBe('{"name":"AxiosError","code":"ECONNABORTED"}');
 });
 
 // A 403 body names the missing scope; the log keeps that and drops the body, headers and key.
@@ -31,4 +31,17 @@ it("logs a Holded error as its status, kind and scope only", () => {
   expect(JSON.stringify(readLoggedError(error))).toBe(
     '{"name":"HoldedError","status":403,"kind":"refused","scope":"sales:invoices.write"}',
   );
+});
+
+// A client that drops the connection mid-response fails the Node entry's pipeline with this code.
+it("logs a Node error by its code, without its message", () => {
+  const error = Object.assign(new Error("Premature close"), { code: "ERR_STREAM_PREMATURE_CLOSE" });
+
+  expect(JSON.stringify(readLoggedError(error))).toBe('{"name":"Error","code":"ERR_STREAM_PREMATURE_CLOSE"}');
+});
+
+it("drops an error code that is not a constant name", () => {
+  const error = Object.assign(new Error("Refused"), { code: "pk" + "_test_echoed_value" });
+
+  expect(JSON.stringify(readLoggedError(error))).toBe('{"name":"Error"}');
 });

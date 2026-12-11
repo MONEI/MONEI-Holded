@@ -66,9 +66,15 @@ function matchRoute(path: string) {
       param = segment;
       return segment !== "";
     });
-    if (isMatch) return { methods, param };
+    if (isMatch) return { pattern, methods, param };
   }
   return undefined;
+}
+
+/** The route pattern a path matches, such as `/api/pay/:token`: a log names it, never the raw path. */
+export function readRoutePattern(path: string, publicBaseUrl: string) {
+  const basePath = readBasePath(publicBaseUrl);
+  return path.startsWith(`${basePath}/`) ? matchRoute(path.slice(basePath.length))?.pattern : undefined;
 }
 
 export function createRouter(ctx: AppContext): Router {

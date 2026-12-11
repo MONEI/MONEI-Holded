@@ -11,6 +11,7 @@ import { createInvoices } from "../../src/db/invoices.ts";
 import { createPayments } from "../../src/db/payments.ts";
 import { createTable, ensureLocalTable } from "../../src/db/table.ts";
 import type * as LambdaEntry from "../../src/entries/lambda.ts";
+import { createPayLinks } from "../../src/payLink.ts";
 import { createSessions } from "../../src/session.ts";
 import { holdedApi, publicBaseUrl, testEnv } from "./apiServer.ts";
 import {
@@ -200,7 +201,31 @@ it("answers 500 and logs critical when the MONEI callback cannot write the booki
 
   expect(result.statusCode).toBe(500);
   const entries = logs.mock.calls.map(([line]) => JSON.parse(String(line)) as { level: string; event: string });
-  expect(entries).toContainEqual(expect.objectContaining({ level: "critical", event: "request_failed" }));
+  expect(entries).toContainEqual(
+    expect.objectContaining({
+      level: "critical",
+      event: "request_failed",
+      method: "POST",
+      route: "/api/callbacks/monei/:connectionId",
+    }),
+  );
+});
+
+// The pay token is the buyer's credential: the failure log names the route pattern, never the path.
+it("logs a failed pay request by its route pattern, without the pay token", async () => {
+  const { connectionId } = await seedPaidInvoice();
+  const token = await createPayLinks(secrets).createPayToken({ connectionId, invoiceId });
+  vi.spyOn(DynamoDBDocumentClient.prototype, "send").mockRejectedValue(new Error("Table unavailable"));
+  const logs = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+  const result = await entry.handler(buildEvent("GET", `/api/pay/${token}`));
+
+  expect(result.statusCode).toBe(500);
+  const lines = logs.mock.calls.map(([line]) => String(line));
+  expect(lines.map((line) => JSON.parse(line) as unknown)).toContainEqual(
+    expect.objectContaining({ level: "critical", event: "request_failed", method: "GET", route: "/api/pay/:token" }),
+  );
+  expect(lines.join("\n")).not.toContain(token);
 });
 
 it("books a due row when the schedule fires", async () => {

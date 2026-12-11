@@ -4,7 +4,7 @@ import { readEnv } from "../env.ts";
 import { createAppContext } from "../handlers/context.ts";
 import { runSweep } from "../handlers/sweep.ts";
 import { logUnhandledRequest } from "../log.ts";
-import { createRouter } from "./router.ts";
+import { createRouter, readRoutePattern } from "./router.ts";
 
 const env = readEnv();
 // Both functions load this module; each uses one part of the context.
@@ -39,7 +39,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       body: await response.text(),
     };
   } catch (error) {
-    logUnhandledRequest(event.rawPath, error);
+    logUnhandledRequest(
+      { method: event.requestContext.http.method, route: readRoutePattern(event.rawPath, env.PUBLIC_BASE_URL) },
+      error,
+    );
     return { statusCode: 500, body: "Internal server error" };
   }
 }
