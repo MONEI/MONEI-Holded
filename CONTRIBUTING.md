@@ -56,7 +56,7 @@ Keep `.env` and `e2e/.env` out of commits, logs and reports. The Makefile passes
 
 `e2e/scripts/scan-logs.ts` looks for both keys, Holded webhook secrets (`whsec_`) and the tunnel hosts in the logs, `e2e/test-results/` and the HTML report, ZIP files included. GitHub Actions runs the scan after each run and uploads the report only after a clean scan. A local `make e2e` does not run the scan. Do not share `e2e/test-results/`, `e2e/playwright-report/` or the app log from a local run. `make e2e-stop` leaves the first two on disk; delete them after a failed run.
 
-GitHub Actions uses the repository secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_API_KEY`. The e2e workflow runs weekly, on manual dispatch, and on pull requests from this repository that change files other than `docs/**` and `*.md`. One run executes at a time, because runs share the Holded account and its quota. Other runs wait in the queue; none is cancelled.
+GitHub Actions uses the repository secrets `MONEI_TEST_API_KEY` and `HOLDED_E2E_API_KEY`. The e2e workflow runs on manual dispatch and on pull requests from this repository that release: to `prod`, or from a branch with a name that starts with `release`, for example `release-1.0.1`. One run executes at a time, because runs share the Holded account and its quota. Other runs wait in the queue; none is cancelled.
 
 ## Test a deployed stage
 
