@@ -68,8 +68,8 @@ The test connects with the two keys, approves an invoice in Holded, pays it by c
 
 ## Release
 
-1. Increase the versions in `package.json` and `service/package.json`.
-2. Add a `## <version>` section to `CHANGELOG.md`.
+1. On a `release-<version>` branch, increase the versions in `package.json` and `service/package.json`.
+2. Add a `## <version>` section to `CHANGELOG.md`. Merge the pull request when the end-to-end suite is green.
 3. Publish a GitHub release with the tag `v<version>`.
 
 The publish workflow runs `node scripts/check-release-tag.mjs <tag>`, which fails unless the tag matches both versions and the changelog has the section. Then it runs lint, type checks and tests. Nothing is published to npm. CodeBuild deploys the dev and prod stages (see [Self-hosting](README.md#self-hosting)).

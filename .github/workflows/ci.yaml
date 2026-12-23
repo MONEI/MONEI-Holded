@@ -74,8 +74,9 @@ jobs:
         env:
           CHECKS_RESULT: ${{ needs.checks.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           printf 'Checks: %s\nE2E: %s\n' "$CHECKS_RESULT" "$E2E_RESULT"
           [[ "$CHECKS_RESULT" == success ]]
-          [[ "$E2E_RESULT" == success || "$E2E_RESULT" == skipped ]]
+          [[ "$E2E_RESULT" == success || ( "$E2E_RESULT" == skipped && "$BASE_REF" != prod ) ]]
