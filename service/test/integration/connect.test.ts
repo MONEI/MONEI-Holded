@@ -245,6 +245,22 @@ describe("new connection", () => {
     expect(response.headers.getSetCookie()).toHaveLength(1);
   });
 
+  // A new Connect fails the same way each time, so the page must say what to do first.
+  it.each([
+    [
+      "cap",
+      "Live: This MONEI account has too many API keys. Revoke the ones that you do not use in MONEI (Settings → API Access), then start Connect again.",
+    ],
+    ["blocked", "Live: This MONEI account is blocked. Contact MONEI support."],
+  ])("says why MONEI makes no key for the refusal %s", async (refusal, message) => {
+    const attempt = await start(undefined, "live");
+    mockExchange({ errors: { live: refusal } });
+
+    const response = await callback(attempt.state, attempt.cookie);
+
+    expect(await response.text()).toContain(message);
+  });
+
   it("never shows an unknown broker code, and asks to revoke nothing when no key was made", async () => {
     const attempt = await start(undefined, "live");
     mockExchange({ errors: { live: "future_refusal", test: "no_test_account" } });
