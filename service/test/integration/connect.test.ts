@@ -22,6 +22,8 @@ const testKey = "mk" + "_fixture_test_1234";
 const alreadyConnected = "This MONEI account is already connected. Sign in instead.";
 const unusedKeyHint =
   "MONEI created a &quot;Holded&quot; API key that this connection does not use. Revoke it in MONEI (Settings → API Access).";
+const possibleKeyHint =
+  "MONEI can have created one more &quot;Holded&quot; API key today that nothing uses. Revoke it in MONEI (Settings → API Access) only if you can tell it from the keys that your connections use.";
 const oldKeyHint = "Revoke the previous &quot;Holded&quot; API key in MONEI (Settings → API Access).";
 
 function offerKey(apiKey: string, accountId: string) {
@@ -89,6 +91,8 @@ describe("new connection", () => {
     expect(attempt.brokerUrl.origin + attempt.brokerUrl.pathname).toBe(`${broker}/integrations/authorize`);
     expect(attempt.brokerUrl.searchParams.get("client_id")).toBe("holded");
     expect(attempt.brokerUrl.searchParams.get("redirect_uri")).toBe(redirectUri);
+    // Else MONEI makes a key for each mode, and nothing uses the other one.
+    expect(attempt.brokerUrl.searchParams.get("mode")).toBe("live");
     let form: Record<string, string> = {};
     const exchange = mockExchange(
       { live: offerKey(liveKey, liveAccount), test: offerKey(testKey, testAccount) },
@@ -146,6 +150,8 @@ describe("new connection", () => {
       const response = await callback(attempt.state, cookie);
 
       expect(response.status).toBe(200);
+      // Else the merchant revokes the key that the new connection uses.
+      expect(await response.text()).not.toContain(unusedKeyHint);
       const setCookies = response.headers.getSetCookie();
       expect(setCookies[0]).toMatch(new RegExp(`^${readNonceCookieName(attempt.state)}=; `));
       expect(setCookies.some((value) => value.startsWith(readNonceCookieName(other.state)))).toBe(false);
@@ -209,7 +215,21 @@ describe("new connection", () => {
     const response = await callback(attempt.state, attempt.cookie);
 
     expect(response.status).toBe(502);
-    expect(await response.text()).toContain("The MONEI authorization code expired or was already used.");
+    const html = await response.text();
+    expect(html).toContain("The MONEI authorization code expired or was already used.");
+    // MONEI refuses the code before it makes a key.
+    expect(html).not.toContain(possibleKeyHint);
+  });
+
+  // A slow key create is a 503 too: without the text, each retry can leave one more key that nobody knows of.
+  it("says that MONEI can have created a key when the exchange is temporarily unavailable", async () => {
+    const attempt = await start();
+    nock(broker).post("/integrations/token").reply(503, { error: "temporarily_unavailable" });
+
+    const response = await callback(attempt.state, attempt.cookie);
+
+    expect(response.status).toBe(502);
+    expect(await response.text()).toContain(possibleKeyHint);
   });
 
   it("shows the live refusal, saves nothing and asks to revoke the unused test key", async () => {
@@ -225,6 +245,23 @@ describe("new connection", () => {
     expect(html).toContain(unusedKeyHint);
     expect(await connections.getByAccount(testAccount)).toBeUndefined();
     expect(response.headers.getSetCookie()).toHaveLength(1);
+  });
+
+  // A new Connect fails the same way each time, so the page must say what to do first.
+  it.each([
+    [
+      "cap",
+      "live",
+      "Live: This MONEI account has too many API keys. In MONEI (Settings → API Access), revoke only keys that you are sure nothing uses, then start Connect again. The connector can use the key of a disconnected connection for up to 90 days.",
+    ],
+    ["blocked", "test", "Test: This MONEI account is blocked. Contact MONEI support."],
+  ] as const)("says why MONEI makes no key for the refusal %s", async (refusal, mode, message) => {
+    const attempt = await start(undefined, mode);
+    mockExchange({ errors: { [mode]: refusal } });
+
+    const response = await callback(attempt.state, attempt.cookie);
+
+    expect(await response.text()).toContain(message);
   });
 
   it("never shows an unknown broker code, and asks to revoke nothing when no key was made", async () => {
@@ -256,8 +293,8 @@ describe("new connection", () => {
     expect(response.headers.getSetCookie()).toHaveLength(1);
   });
 
-  // 20 active MONEI keys block every Connect plugin: each failure after a key may exist says to revoke it.
-  it("asks to revoke the key the broker may still create when it does not answer in 20 s", async () => {
+  // 20 active MONEI keys block every Connect plugin: each failure after a key may exist tells the merchant.
+  it("says that MONEI can have created a key when the broker does not answer in 20 s", async () => {
     const attempt = await start();
     // Fake timers run with the clock, so the table and HTTP calls keep their timers.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
@@ -271,7 +308,7 @@ describe("new connection", () => {
     const response = await callback(attempt.state, attempt.cookie);
 
     expect(response.status).toBe(504);
-    expect(await response.text()).toContain(unusedKeyHint);
+    expect(await response.text()).toContain(possibleKeyHint);
   });
 
   it("asks to revoke the new key when the connection cannot be saved", async () => {
@@ -337,6 +374,7 @@ describe("Reconnect", () => {
 
   it("replaces the key of the state's connection with only the nonce cookie, and signs in", async () => {
     const attempt = await startReconnect();
+    expect(attempt.brokerUrl.searchParams.get("mode")).toBe("test");
     mockExchange({ test: offerKey(testKey, attempt.moneiAccountId) });
 
     // The broker's redirect carries no SameSite=Strict session cookie.
@@ -346,6 +384,8 @@ describe("Reconnect", () => {
     const html = await response.text();
     expect(html).toContain("The MONEI API key was replaced.");
     expect(html).toContain(oldKeyHint);
+    // Else the merchant revokes the key that the connection uses.
+    expect(html).not.toContain(unusedKeyHint);
     const stored = await connections.get(attempt.connectionId);
     expect(await secrets.decrypt(stored?.moneiKey ?? "")).toBe(testKey);
     const session = response.headers.getSetCookie()[1] ?? null;

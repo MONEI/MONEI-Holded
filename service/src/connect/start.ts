@@ -19,7 +19,9 @@ async function beginConnect(
   ctx: AppContext,
   fields: { mode: Mode; holdedKey: string } | { mode: Mode; connectionId: string },
 ) {
-  const { url, state, verifier } = Connect.start("holded", buildRedirectUri(ctx.env), ctx.env.MONEI_CONNECT_URL);
+  const { url, state, verifier } = Connect.start("holded", buildRedirectUri(ctx.env), ctx.env.MONEI_CONNECT_URL, {
+    mode: fields.mode,
+  });
   const nonce = randomBytes(32).toString("base64url");
   await ctx.connectStates.create(state, { ...fields, verifier, nonceHash: hashConnectValue(nonce) });
   return respondJson({ url }, 200, {

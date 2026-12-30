@@ -7,7 +7,7 @@ import { CONNECT_STATE_LIFETIME_SECONDS, type ConnectAttempt } from "../db/conne
 import type { Deadline } from "../deadline.ts";
 import type { Env } from "../env.ts";
 import type { AppContext } from "../handlers/context.ts";
-import { describeBrokerRefusal, revokeOldKeyHint, revokeUnusedKeyHint } from "./messages.ts";
+import { describeBrokerRefusal, possibleKeyHint, revokeOldKeyHint, revokeUnusedKeyHint } from "./messages.ts";
 import type { ConnectPageState } from "./page.ts";
 
 // HTTP API stops a request at 30 s. The broker needs 9-15 s for a cold key create, and the
@@ -146,14 +146,16 @@ export function readConnectFailure(error: unknown): ConnectOutcome & { isUnexpec
       error.code === "invalid_grant"
         ? "The MONEI authorization code expired or was already used. Start Connect again."
         : "MONEI could not complete the authorization. Start Connect again.";
-    return { state: "failed", status: 502, messages: [message], isUnexpected: false };
+    // A slow key create, a lost answer and an unreadable one all get this code; any other code comes before a key.
+    const messages = error.code === "temporarily_unavailable" ? [message, possibleKeyHint] : [message];
+    return { state: "failed", status: 502, messages, isUnexpected: false };
   }
   if (error instanceof ExchangeTimeout) {
     // The broker may still create the key after we stop waiting.
     return {
       state: "failed",
       status: 504,
-      messages: ["MONEI did not answer in time. Start Connect again.", revokeUnusedKeyHint],
+      messages: ["MONEI did not answer in time. Start Connect again.", possibleKeyHint],
       isUnexpected: false,
     };
   }

@@ -8,5 +8,5 @@ allowBuilds:
   esbuild: true
 
 minimumReleaseAgeExclude:
-  # This release registers Holded as a Connect client.
-  - '@monei-js/node-sdk@3.10.0'
+  # This release lets Connect ask for the key of one mode.
+  - '@monei-js/node-sdk@3.15.0'
