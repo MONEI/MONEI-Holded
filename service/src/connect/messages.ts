@@ -8,7 +8,7 @@ const brokerRefusals = new Map([
   ["blocked", "This MONEI account is blocked. Contact MONEI support."],
   [
     "cap",
-    "This MONEI account has too many API keys. Revoke the ones that you do not use in MONEI (Settings → API Access), then start Connect again.",
+    "This MONEI account has too many API keys. In MONEI (Settings → API Access), revoke only keys that you are sure nothing uses, then start Connect again. The connector can use the key of a disconnected connection for up to 90 days.",
   ],
   ["temporarily_unavailable", "MONEI Connect is temporarily unavailable. Try again later."],
 ]);

@@ -150,6 +150,8 @@ describe("new connection", () => {
       const response = await callback(attempt.state, cookie);
 
       expect(response.status).toBe(200);
+      // Else the merchant revokes the key that the new connection uses.
+      expect(await response.text()).not.toContain(unusedKeyHint);
       const setCookies = response.headers.getSetCookie();
       expect(setCookies[0]).toMatch(new RegExp(`^${readNonceCookieName(attempt.state)}=; `));
       expect(setCookies.some((value) => value.startsWith(readNonceCookieName(other.state)))).toBe(false);
@@ -249,12 +251,13 @@ describe("new connection", () => {
   it.each([
     [
       "cap",
-      "Live: This MONEI account has too many API keys. Revoke the ones that you do not use in MONEI (Settings → API Access), then start Connect again.",
+      "live",
+      "Live: This MONEI account has too many API keys. In MONEI (Settings → API Access), revoke only keys that you are sure nothing uses, then start Connect again. The connector can use the key of a disconnected connection for up to 90 days.",
     ],
-    ["blocked", "Live: This MONEI account is blocked. Contact MONEI support."],
-  ])("says why MONEI makes no key for the refusal %s", async (refusal, message) => {
-    const attempt = await start(undefined, "live");
-    mockExchange({ errors: { live: refusal } });
+    ["blocked", "test", "Test: This MONEI account is blocked. Contact MONEI support."],
+  ] as const)("says why MONEI makes no key for the refusal %s", async (refusal, mode, message) => {
+    const attempt = await start(undefined, mode);
+    mockExchange({ errors: { [mode]: refusal } });
 
     const response = await callback(attempt.state, attempt.cookie);
 
@@ -371,6 +374,7 @@ describe("Reconnect", () => {
 
   it("replaces the key of the state's connection with only the nonce cookie, and signs in", async () => {
     const attempt = await startReconnect();
+    expect(attempt.brokerUrl.searchParams.get("mode")).toBe("test");
     mockExchange({ test: offerKey(testKey, attempt.moneiAccountId) });
 
     // The broker's redirect carries no SameSite=Strict session cookie.
