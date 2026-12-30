@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.1
+
+### Changed
+
+- Connect with MONEI and Reconnect ask only for the API key of the mode that you selected, live or test.
+
+### Fixed
+
+- The result page says why MONEI makes no API key when the account has too many keys or is blocked.
+- When MONEI does not answer in time, the page says that an unused API key can exist, and how to handle it safely.
+
 ## 1.0.0
 
 ### Rewrite
